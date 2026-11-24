@@ -1,0 +1,26 @@
+Pty Language Age/Gender VoiceName          File          Other Languages
+ 5  af             M  afrikaans           other/af      
+ 5  bg             -  bulgarian           europe/bg     
+ 5  bs             M  bosnian             europe/bs     
+ 5  ca             M  catalan             europe/ca     
+ 5  cs             M  czech               europe/cs     
+ 5  cy             M  welsh               europe/cy     
+ 5  da             M  danish              europe/da     
+ 5  de             M  german              de            
+ 5  el             M  greek               europe/el     
+ 5  en             M  default             default       
+ 5  en-gb          M  english             en            
+ 5  en-us          M  english-us          en-us         
+ 5  eo             M  esperanto           other/eo      
+ 5  es             M  spanish             europe/es     
+ 5  fi             M  finnish             europe/fi     
+ 5  fr-fr          M  french              fr            
+ 5  hu             M  hungarian           europe/hu     
+ 5  it             M  italian             europe/it     
+ 5  nl             M  dutch               europe/nl     
+ 5  no             M  norwegian           europe/no     
+ 5  pl             M  polish              europe/pl     
+ 5  pt             M  portugal            europe/pt     
+ 5  ro             M  romanian            europe/ro     
+ 5  sv             M  swedish             europe/sv     
+ 5  tr             M  turkish             asia/tr       

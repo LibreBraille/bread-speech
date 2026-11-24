@@ -1,0 +1,195 @@
+#!/bin/sh
+set -eu
+unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DEBUG LD_DEBUG_OUTPUT GLIBC_TUNABLES
+root=${NLS_AUDIO_ROOT:-}
+package_name=${launcher_package:-enhanced-speech-settings}
+executable=${launcher_executable:-SystemSettings}
+label=${launcher_label:-Speech settings}
+lib=$root/opt/lib/${launcher_library:-$package_name}
+run=$root/run/$package_name
+target=$root/usr/bin/$executable
+hook=$root/etc/init.d/S61$package_name
+starting=0
+locked=0
+staging=
+rollback_hook=0
+
+fail() { echo "$package_name: $*" >&2; return 1; }
+regular() { [ ! -L "$1" ] && [ -f "$1" ]; }
+guard() {
+    for directory in "$root/run" "$run" "$run/stock"; do
+        [ ! -L "$directory" ] || { fail "refusing symlink: $directory"; return 1; }
+        [ ! -e "$directory" ] || [ -d "$directory" ] || { fail "not a directory: $directory"; return 1; }
+    done
+    for file in "$run/mounted" "$run/launcher" "$run/stock/$executable" "$run/hook-managed"; do
+        [ ! -L "$file" ] || { fail "refusing symlink: $file"; return 1; }
+        [ ! -e "$file" ] || [ -f "$file" ] || { fail "not a regular file: $file"; return 1; }
+    done
+}
+bound() {
+    # A bind mount exposes the source inode. Verify the source inode as well as the contents.
+    regular "$run/mounted" && regular "$run/launcher" && regular "$target" && [ "$target" -ef "$run/launcher" ]
+}
+mountpoint_active() {
+    [ -r "$root/proc/self/mountinfo" ] || { fail 'cannot inspect mount table'; return 2; }
+    awk -v target="$target" '$5 == target { found=1 } END { exit !found }' "$root/proc/self/mountinfo"
+}
+check() {
+    guard || return 1
+    regular "$target" || { fail "$executable is not a stock regular executable; custom wrappers are unsupported"; return 1; }
+    [ -x "$target" ] || { fail "$executable is not executable"; return 1; }
+    regular "$lib/SHA256SUMS" || { fail 'package checksums are missing'; return 1; }
+    (cd "$root/" && sha256sum -c "$lib/SHA256SUMS" >&2) || return 1
+    profile=$(awk 'NF { if (++n != 1 || NF != 2) exit 1; product=$1; version=$2 }
+        END { if(n != 1) exit 1; print product ":" version }' "$root/etc/sw-versions") || return 1
+    case "$profile" in
+        NLS_eReader:3.0.1_build3486) [ "$executable" = SystemSettings ] || return 1; pins=$lib/firmware-nls.sha256;;
+        NLS_eReader:3.1.0_build4432) [ "$executable" = SystemSettings ] || return 1; pins=$lib/firmware-nls-3.1.sha256;;
+        Braille_Reader:2.6.0_build5120) pins=$lib/firmware-braille.sha256;;
+        *) fail "unsupported firmware: $profile"; return 1;;
+    esac
+    regular "$pins" || { fail 'firmware pins are missing'; return 1; }
+    menu_pins=${pins%.sha256}-menus.sha256
+    if regular "$menu_pins" && regular "$root/usr/lib/libBaseApp.so"; then
+        menu_hash=$(awk '$2 == "usr/lib/libBaseApp.so" && NF == 2 { hash=$1; count++ }
+            END { if(count != 1) exit 1; print hash }' "$menu_pins") || return 1
+        actual=$(sha256sum "$root/usr/lib/libBaseApp.so") || return 1
+        [ "${actual%% *}" != "$menu_hash" ] || pins=$menu_pins
+    fi
+    found=0
+    while read -r expected name extra; do
+        [ -n "$expected" ] && [ -n "$name" ] && [ -z "$extra" ] || { fail 'invalid firmware pins'; return 1; }
+        case "$expected" in *[!0-9a-f]*|'') fail 'invalid firmware digest'; return 1;; esac
+        [ "${#expected}" = 64 ] || { fail 'invalid firmware digest'; return 1; }
+        case "$name" in usr/bin/SystemSettings|usr/bin/audioserver|usr/bin/baker|usr/lib/*.so) ;;
+            *) fail "invalid firmware path: $name"; return 1;; esac
+        file=$root/$name
+        if [ "$name" = usr/bin/"$executable" ]; then
+            found=1
+            if bound; then
+                file=$run/stock/$executable
+            elif [ -e "$run/mounted" ]; then
+                # Intent was recorded but mounting may have been interrupted.
+                cmp -s "$target" "$run/stock/$executable" || { fail 'launcher binding changed'; return 1; }
+                active=0; mountpoint_active || active=$?
+                [ "$active" = 1 ] || { fail 'foreign settings binding or mount inspection failed'; return 1; }
+            fi
+        elif [ "$name" = usr/bin/audioserver ] && [ -f "$root/run/nls-speech/mounted" ] &&
+             [ "$file" -ef "$root/run/nls-speech/launcher" ]; then
+            file=$root/run/nls-speech/stock/audioserver
+        fi
+        regular "$file" || { fail "missing or symlink firmware file: $name"; return 1; }
+        actual=$(sha256sum "$file") || return 1
+        [ "${actual%% *}" = "$expected" ] || { fail "unsupported or changed firmware: $name"; return 1; }
+    done < "$pins"
+    [ "$found" = 1 ] || { fail "$executable pin is missing"; return 1; }
+}
+stop_internal() {
+    guard || return 1
+    [ -e "$run/mounted" ] || return 0
+    if bound; then
+        umount "$target" || { fail 'cannot unmount managed settings launcher; recovery state retained'; return 1; }
+    elif cmp -s "$target" "$run/stock/$executable"; then
+        active=0; mountpoint_active || active=$?
+        [ "$active" = 1 ] || { fail 'foreign settings binding; recovery state retained'; return 1; }
+    else
+        fail 'settings binding changed; refusing to unmount foreign executable'; return 1
+    fi
+    rm -f "$run/mounted" || return 1
+    cmp -s "$target" "$run/stock/$executable" || { fail "underlying $executable changed; left untouched"; return 1; }
+}
+cleanup() {
+    result=$?
+    trap - EXIT HUP INT TERM
+    set +e
+    if [ "$starting" = 1 ]; then stop_internal || result=1; fi
+    if [ -n "$staging" ]; then rm -f "$staging" || result=1; fi
+    if [ "$result" != 0 ] && [ "$rollback_hook" = 1 ] && managed_hook; then rm -f "$hook" || result=1; fi
+    if [ "$locked" = 1 ]; then rm -f "$run/lock/pid"; rmdir "$run/lock" || result=1; fi
+    exit "$result"
+}
+lock() {
+    guard || return 1
+    mkdir -p "$run/stock" || return 1
+    chmod 700 "$run" "$run/stock" || return 1
+    if ! mkdir "$run/lock" 2>/dev/null; then
+        [ ! -L "$run/lock" ] && [ -d "$run/lock" ] && regular "$run/lock/pid" || { fail 'invalid or incomplete settings lock'; return 1; }
+        lock_pid=$(cat "$run/lock/pid") || return 1
+        case "$lock_pid" in ''|*[!0-9]*) fail 'invalid settings lock'; return 1;; esac
+        if kill -0 "$lock_pid" 2>/dev/null; then fail 'another settings operation is active'; return 1; fi
+        rm -f "$run/lock/pid" && rmdir "$run/lock" && mkdir "$run/lock" || return 1
+    fi
+    locked=1
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+    printf '%s\n' "$$" > "$run/lock/pid" || return 1
+}
+snapshot() {
+    # Replace rather than truncate: the saved original may still be executing.
+    cmp -s "$1" "$2" && return 0
+    candidate=$2.new
+    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] || { fail "snapshot staging path exists: $candidate"; return 1; }
+    staging=$candidate
+    cp -p "$1" "$candidate" && mv "$candidate" "$2" || return 1
+    staging=
+}
+start_internal() {
+    check || return 1
+    if bound && cmp -s "$run/launcher" "$lib/launcher"; then
+        echo "$label already active"; return 0
+    fi
+    stop_internal || return 1
+    active=0; mountpoint_active || active=$?
+    [ "$active" = 1 ] || { fail 'SystemSettings already has a foreign binding or mount inspection failed'; return 1; }
+    regular "$lib/launcher" && [ -x "$lib/launcher" ] || { fail 'missing package launcher'; return 1; }
+    # Only /run is written. The vendor executable remains the covered mountpoint.
+    snapshot "$target" "$run/stock/$executable" || return 1
+    snapshot "$lib/launcher" "$run/launcher" || return 1
+    if command -v prepare_launcher >/dev/null 2>&1; then prepare_launcher || return 1; fi
+    starting=1
+    : > "$run/mounted" || return 1
+    mount --bind "$run/launcher" "$target" || return 1
+    bound || { fail 'mount did not expose managed launcher'; return 1; }
+    starting=0
+    echo "$label active"
+}
+managed_hook() {
+    regular "$hook" && { cmp -s "$hook" "$lib/boot-hook" || { regular "$run/hook-managed" && cmp -s "$hook" "$run/hook-managed"; }; }
+}
+enable() {
+    check || return 1
+    if [ -e "$hook" ] || [ -L "$hook" ]; then
+        managed_hook || { fail 'startup hook changed; left untouched'; return 1; }
+    fi
+    regular "$lib/boot-hook" || { fail 'package boot hook missing'; return 1; }
+    [ ! -e "$hook.new" ] && [ ! -L "$hook.new" ] || { fail 'hook staging path exists'; return 1; }
+    [ -e "$hook" ] || rollback_hook=1
+    staging=$hook.new
+    cp "$lib/boot-hook" "$hook.new" && chmod 755 "$hook.new" && mv "$hook.new" "$hook" || return 1
+    staging=
+    cp "$lib/boot-hook" "$run/hook-managed" || return 1
+    start_internal
+}
+disable() {
+    # Check recorded state before changing a binding, so a foreign hook is kept.
+    if [ -e "$hook" ] || [ -L "$hook" ]; then
+        managed_hook || { fail 'startup hook changed; left untouched'; return 1; }
+    fi
+    if command -v restore_launcher >/dev/null 2>&1; then restore_launcher || return 1; fi
+    stop_internal || return 1
+    [ ! -e "$hook" ] || rm -f "$hook"
+}
+case "${1:-check}" in
+    check) check;;
+    preload) check; printf '%s\n' "$lib/${launcher_adapter:-adapter-}@VERSION@.so";;
+    start) lock; start_internal;;
+    stop) lock; stop_internal;;
+    enable) lock; enable;;
+    disable) lock; disable;;
+    refresh) command -v prepare_launcher >/dev/null 2>&1 || exit 2; lock; prepare_launcher;;
+    status)
+        guard
+        if bound; then echo "$label active"; else echo "$label inactive"; fi
+        if managed_hook; then echo "$label boot enabled"; else echo "$label boot disabled"; fi;;
+    *) echo "Usage: $package_name {check|preload|start|stop|enable|disable|refresh|status}" >&2; exit 2;;
+esac

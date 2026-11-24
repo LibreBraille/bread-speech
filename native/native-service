@@ -1,0 +1,57 @@
+#!/bin/sh
+# The NSC backend is loaded only into the exact supported native audio server.
+set -eu
+unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
+root=${NLS_AUDIO_ROOT:-}
+# The 0.5-2 nls-speech command calls this private entry point during migration.
+native_command=0
+if [ "${1:-}" = --native ]; then native_command=1; shift; fi
+migration=$root/opt/etc/bread-native-speech.migration
+if [ "$native_command" = 1 ]; then
+    [ ! -L "$migration" ] && { [ ! -e "$migration" ] || [ -f "$migration" ]; } || {
+        echo 'Invalid speech migration marker' >&2
+        exit 1
+    }
+fi
+launcher_package=nls-speech
+launcher_library=bread-native-speech
+launcher_executable=audioserver
+launcher_adapter=native-adapter-
+launcher_label='Native speech'
+restore_launcher() {
+    [ "$native_command" = 0 ] || "$lib/registry" restore-native
+}
+prepare_launcher() {
+    stage=$(mktemp -d "$run/registry.XXXXXX") || return 1
+    result=0
+    "$root/opt/lib/bread-speech-common/providers" catalog > "$stage/catalog" &&
+        "$lib/registry" "$stage/catalog" "$stage/voices" || result=1
+    if [ "$result" = 0 ]; then
+        [ ! -L "$run/voices" ] && [ ! -L "$run/catalog" ] || result=1
+    fi
+    if [ "$result" = 0 ]; then
+        if [ -d "$run/voices" ]; then mv "$run/voices" "$stage/old" || result=1; fi
+        if [ "$result" = 0 ]; then
+            mv "$stage/voices" "$run/voices" && mv "$stage/catalog" "$run/catalog" || result=1
+        fi
+    fi
+    # Only this newly created stage and validated provider filenames are removed.
+    rm -f "$stage/catalog" "$stage/voices/"*.ini "$stage/voices/build.txt" \
+        "$stage/old/"*.ini "$stage/old/build.txt"
+    rmdir "$stage/voices" "$stage/old" 2>/dev/null || :
+    rmdir "$stage" || result=1
+    return "$result"
+}
+. "$root/opt/lib/$launcher_library/managed-launcher"
+if [ "$native_command" = 1 ]; then
+    case "${1:-check}" in
+        enable)
+            if [ -x "$root/opt/bin/nls-speech" ]; then
+                mkdir -p "$root/opt/etc"
+                : > "$migration"
+            else
+                rm -f "$migration"
+            fi;;
+        disable) rm -f "$migration";;
+    esac
+fi

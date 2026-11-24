@@ -1,0 +1,68 @@
+#!/bin/sh
+set -eu
+root=${NLS_AUDIO_ROOT:-}
+case "${1:-status}" in
+    disable|stop) ;;
+    *)
+        profile=$(awk 'NF { print $1 ":" $2 }' "$root/etc/sw-versions") || exit 1
+        case "$profile" in
+            NLS_eReader:3.0.1_build3486|NLS_eReader:3.1.0_build4432) ;;
+            *) echo "nls-speech requires a supported NLS eReader firmware. This firmware: $profile" >&2; exit 1;;
+        esac;;
+esac
+lib=$root/opt/lib/nls-speech
+audio=$root/opt/bin/nls-audio
+control=$root/opt/lib/nls-audio/control
+fail() { echo "nls-speech: $*" >&2; return 1; }
+check() {
+    (cd "$root/" && sha256sum -c "$lib/SHA256SUMS" >&2) || return 1
+    [ -x "$root/usr/bin/espeak" ] || { fail 'missing stock espeak'; return 1; }
+    # Audio manages the mounted launcher and validates its saved pristine copy.
+    "$audio" check >&2
+}
+case "${1:-status}" in
+    check) check;;
+    configure)
+        [ "$#" -le 2 ] || exit 2
+        case "${2:-fresh}" in
+            fresh) "$control" import enabled 1;;
+            upgrade)
+                enabled=0
+                [ ! -f "$root/opt/etc/nls-speech.enabled" ] || enabled=1
+                current=$("$root/usr/bin/amixer" -c 0 cget 'name=Headphone Volume' 2>/dev/null |
+                    sed -n 's/^ *: values=//p') || current=
+                current=${current%%,*}
+                case "$current" in
+                    ''|*[!0-9]*) "$control" import enabled "$enabled";;
+                    *)
+                        if [ ${#current} -le 2 ] && [ "$current" -le 57 ]; then
+                            "$control" import enabled "$enabled" volume "$current"
+                        else "$control" import enabled "$enabled"; fi;;
+                esac;;
+            *) exit 2;;
+        esac;;
+    preload)
+        check
+        printf '%s\n' "$lib/adapter-@VERSION@.so";;
+    refresh) exit 0;;
+    start) check;;
+    stop) :;;
+    enable)
+        check
+        "$control" set enabled 1
+        echo 'Speech enabled.';;
+    disable)
+        "$control" set enabled 0
+        echo 'Speech disabled; audio remains enabled.';;
+    settings)
+        shift
+        case "${1:-}" in
+            get) [ "$#" -eq 2 ] || exit 2;;
+            set) [ "$#" -eq 3 ] || exit 2;;
+            *) exit 2;;
+        esac
+        exec "$control" "$@";;
+    status)
+        if [ "$("$control" get enabled)" = 1 ]; then echo 'Speech enabled'; else echo 'Speech disabled'; fi;;
+    *) echo 'Usage: nls-speech {enable|disable|status|check|preload|settings get KEY|settings set KEY VALUE}' >&2; exit 2;;
+esac

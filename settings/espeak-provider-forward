@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "${NLS_AUDIO_ROOT:-}/opt/lib/bread-speech-common/espeak-provider" "$@"

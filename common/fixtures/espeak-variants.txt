@@ -1,0 +1,11 @@
+Pty Language Age/Gender VoiceName          File          Other Languages
+ 5  variant        M  male1               !v/m1         
+ 5  variant        F  female1             !v/f1         
+ 5  variant        F  female2             !v/f2         
+ 5  variant        F  female3             !v/f3         
+ 5  variant        F  female4             !v/f4         
+ 5  variant        F  female5             !v/f5         
+ 5  variant        M  male2               !v/m2         
+ 5  variant        M  male3               !v/m3         
+ 5  variant        M  male4               !v/m4         
+ 5  variant        -  whisper             !v/whisper    

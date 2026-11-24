@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+case "${1:-start}" in
+    start) /opt/bin/bread-native-speech start;;
+    stop) /opt/bin/bread-native-speech stop;;
+    restart) /opt/bin/bread-native-speech stop; /opt/bin/bread-native-speech start;;
+    *) exit 2;;
+esac

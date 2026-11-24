@@ -1,0 +1,28 @@
+#!/bin/sh
+# Optional WAV producer; the audio worker handles playback.
+set -eu
+umask 077
+providers=${NLS_SPEECH_PROVIDERS:-${NLS_AUDIO_ROOT:-}/opt/lib/bread-speech-common/providers}
+control=${NLS_AUDIO_CONTROL:-${NLS_AUDIO_ROOT:-}/opt/lib/nls-audio/control}
+command=${1:-}
+quiet=${2:-}
+case "$command" in say|rate-up|rate-down|announce-rate) ;; *) exit 2 ;; esac
+case "$quiet" in ''|--quiet) ;; *) exit 2 ;; esac
+case "$command" in
+    rate-up) rate=$("$control" adjust rate 15) ;;
+    rate-down) rate=$("$control" adjust rate -15) ;;
+    *) rate=$("$control" get rate) ;;
+esac
+if [ "$command" != say ]; then
+    [ "$quiet" != --quiet ] || exit 0
+    percent=$((1 + ((rate - 80) * 99 + 185) / 370))
+    printf 'Rate %s percent' "$percent" |
+        "$providers" render "$rate"
+else
+    normalizer=${NLS_SPEECH_NORMALIZER:-/opt/lib/nls-speech/normalize}
+    if [ -x "$normalizer" ]; then
+        "$normalizer" | "$providers" render "$rate"
+        exit $?
+    fi
+    exec "$providers" render "$rate"
+fi

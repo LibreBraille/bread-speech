@@ -1,0 +1,362 @@
+from pathlib import Path
+import os
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import wave
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from testenv import AUDIO, INCLUDE
+sys.path.insert(0, str(AUDIO / 'tests'))
+from jack_fixture import jack_environment
+
+
+class SpeechWorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.work = tempfile.TemporaryDirectory(prefix='nls-speech-')
+        self.addCleanup(self.work.cleanup)
+        self.dir = Path(self.work.name)
+        self.path = self.dir / 'speech.sock'
+        self.output = self.dir / 'heard.txt'
+        self.started = self.dir / 'started'
+        self.arguments = self.dir / 'arguments'
+        self.volume_log = self.dir / 'volume.txt'
+        self.input_path = self.dir / 'input'
+        os.mkfifo(self.input_path)
+        self.input_fd = os.open(self.input_path, os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, self.input_fd)
+        self.jack, jack_env = jack_environment(self.dir)
+        subprocess.run(['gcc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
+                        str(AUDIO / 'listen.c'), '-o', str(self.dir / 'worker')], check=True)
+        self.control = self.dir / 'control'
+        subprocess.run(['gcc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
+                        str(AUDIO / 'control.c'), '-o', str(self.control)], check=True)
+        self.settings_env = dict(os.environ, NLS_AUDIO_ROOT=str(self.dir),
+                                 NLS_AUDIO_CAPTURE_SOCKET=str(self.path),
+                                 NLS_SPEECH_RUN=str(self.dir / 'rate-state'))
+        self.engine = self.dir / 'espeak'
+        self.player = self.dir / 'aplay'
+        self.boundary = self.dir / 'boundary.wav'
+        self.step = self.dir / 'step.wav'
+        with wave.open(str(self.boundary), 'wb') as sound:
+            sound.setparams((2, 2, 44100, 0, 'NONE', 'not compressed'))
+            sound.writeframes(b'\x01\x00\x01\x00' * 100)
+        with wave.open(str(self.step), 'wb') as sound:
+            sound.setparams((2, 2, 44100, 0, 'NONE', 'not compressed'))
+            sound.writeframes(b'\x02\x00\x02\x00' * 20)
+        self.engine.write_text('''#!/usr/bin/python3
+import os,sys,time,signal
+from pathlib import Path
+def cancelled(signum, frame):
+ Path(os.environ['NLS_TEST_STARTED'] + '.cancelled').touch()
+ sys.exit(0)
+signal.signal(signal.SIGTERM, cancelled)
+text=sys.stdin.buffer.read()
+Path(os.environ['NLS_TEST_STARTED']).write_bytes(text)
+Path(os.environ['NLS_TEST_ARGUMENTS']).write_text(' '.join(sys.argv[1:]))
+if text == b'slow': time.sleep(10)
+sys.stdout.buffer.write(text)
+''')
+        self.player.write_text('''#!/usr/bin/python3
+import os,sys
+from pathlib import Path
+data=Path(sys.argv[-1]).read_bytes() if sys.argv[-1] != 'nls_headphones' else sys.stdin.buffer.read()
+with open(os.environ['NLS_TEST_OUTPUT'],'ab') as f:
+ f.write(data+b'\\n')
+''')
+        self.engine.chmod(0o755)
+        self.player.chmod(0o755)
+        self.providers = self.dir / 'providers'
+        self.providers.write_text('''#!/bin/sh
+test "$1" = render || exit 2
+exec "$NLS_SPEECH_ESPEAK" --stdin --stdout -v en-us -s "$2" -a 40 -b 1
+''')
+        self.providers.chmod(0o755)
+        self.backend = self.dir / 'backend'
+        self.backend.write_text('#!/bin/sh\n'
+                                'case "$1" in rate-up|rate-down)\n'
+                                f'  if [ -f "{self.dir}/delay-control" ]; then sleep 0.03; fi ;;\nesac\n'
+                                f'exec sh "{ROOT}/synthesize" "$@"\n')
+        self.backend.chmod(0o755)
+        self.mixer = self.dir / 'amixer'
+        self.mixer.write_text('''#!/usr/bin/python3
+import os,sys
+with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
+''')
+        self.mixer.chmod(0o755)
+        self.server = subprocess.Popen(
+            [str(self.dir / 'worker'), '--speak', str(self.path)], cwd=self.dir,
+            env=dict(self.settings_env, **jack_env, NLS_AUDIO_CONTROL=str(self.control), NLS_AUDIO_SYNTHESIZER=str(self.backend),
+                     NLS_SPEECH_ESPEAK=str(self.engine), NLS_SPEECH_RUN=str(self.dir / 'rate-state'), NLS_AUDIO_APLAY=str(self.player),
+                     NLS_SPEECH_PROVIDERS=str(self.providers),
+                     NLS_AUDIO_AMIXER=str(self.mixer), NLS_AUDIO_INPUT=str(self.input_path),
+                     NLS_AUDIO_BOUNDARY_WAV=str(self.boundary),
+                     NLS_AUDIO_STEP_WAV=str(self.step),
+                     NLS_TEST_VOLUME=str(self.volume_log),
+                     NLS_TEST_ARGUMENTS=str(self.arguments),
+                     NLS_TEST_OUTPUT=str(self.output), NLS_TEST_STARTED=str(self.started)),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.stop)
+        self.wait_for(lambda: self.path.exists(), 'Speech socket was not created')
+        self.sender = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(self.sender.close)
+
+    def stop(self):
+        if self.server.poll() is None:
+            self.server.terminate()
+        self.server.communicate(timeout=2)
+
+    def wait_for(self, predicate, message):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            if self.server.poll() is not None:
+                self.fail('Worker exited: ' + self.server.stderr.read().decode(errors='replace'))
+            time.sleep(0.01)
+        self.fail(message)
+
+    def send(self, text, kind=8):
+        packet = struct.pack('<4sBBHI', b'NLA1', kind, 0, 0, os.getpid()) + text.encode()
+        self.sender.sendto(packet, str(self.path))
+
+    def heard(self):
+        return self.output.read_bytes() if self.output.exists() else b''
+
+    def key(self, code, value):
+        os.write(self.input_fd, struct.pack('@llHHi', 0, 0, 1, code, value))
+
+    def volumes(self):
+        return self.volume_log.read_text().splitlines() if self.volume_log.exists() else []
+
+    def setting(self, key, value):
+        subprocess.run([str(self.control), 'set', key, str(value)], env=self.settings_env, check=True)
+
+    def test_keyboard_echo_off_suppresses_input_kinds_but_keeps_prompts(self):
+        self.setting('keyboard_echo', 0)
+        for kind in (2, 6, 7):
+            self.send('suppressed', kind=kind)
+        self.send('still a prompt')
+        self.wait_for(lambda: self.heard() == b'still a prompt\n', 'Prompt missing with keyboard echo off')
+        self.setting('keyboard_echo', 1)
+        self.send('a', kind=2)
+        self.wait_for(lambda: self.heard().endswith(b'a\n'), 'Keyboard echo did not resume')
+
+    def test_disable_cancels_speech_and_keeps_volume_blips_then_reenables(self):
+        self.send('slow')
+        self.wait_for(self.started.exists, 'First phrase did not start')
+        self.setting('enabled', 0)
+        self.wait_for(lambda: Path(str(self.started) + '.cancelled').exists(), 'Disabling did not stop current speech')
+        self.send('suppressed')
+        self.key(115, 1)
+        self.key(115, 0)
+        self.wait_for(lambda: self.volumes() == ['33'], 'Disabled speech also disabled volume keys')
+        self.wait_for(lambda: self.heard() == self.step.read_bytes() + b'\n', 'Disabled speech lost volume blip')
+        self.setting('enabled', 1)
+        self.send('back')
+        self.wait_for(lambda: self.heard().endswith(b'back\n'), 'Speech did not resume')
+
+    def test_disable_recovers_when_full_socket_queue_drops_reload_notification(self):
+        self.send('slow')
+        self.wait_for(self.started.exists, 'First phrase did not start')
+        os.kill(self.server.pid, signal.SIGSTOP)
+        self.wait_for(lambda: Path('/proc/%d/stat' % self.server.pid).read_text().split()[2] == 'T',
+                      'Worker did not stop before filling socket queue')
+        self.sender.setblocking(False)
+        try:
+            for count in range(100000):
+                try:
+                    self.send('ignored', kind=0)
+                except BlockingIOError:
+                    break
+            else:
+                self.fail('Could not fill worker socket queue')
+            self.assertGreater(count, 0)
+            started = time.monotonic()
+            self.setting('enabled', 0)
+            self.assertLess(time.monotonic() - started, 1, 'Full queue blocked durable settings commit')
+        finally:
+            self.sender.setblocking(True)
+            os.kill(self.server.pid, signal.SIGCONT)
+        cancelled = Path(str(self.started) + '.cancelled')
+        self.wait_for(cancelled.exists, 'Dropped reload left existing speech running')
+        self.send('must stay silent')
+        time.sleep(0.3)
+        self.assertEqual(self.heard(), b'')
+
+    def test_idle_worker_refresh_stops_speech_without_reload_delivery(self):
+        self.send('slow')
+        self.wait_for(self.started.exists, 'First phrase did not start')
+        subprocess.run([str(self.control), 'set', 'enabled', '0'],
+            env=dict(self.settings_env, NLS_AUDIO_CAPTURE_SOCKET=str(self.dir / 'absent.sock')), check=True)
+        self.wait_for(lambda: Path(str(self.started) + '.cancelled').exists(),
+                      'Idle worker failed to refresh durable disabled preference')
+
+    def test_volume_setting_updates_mixer_and_next_physical_step_uses_new_value(self):
+        self.setting('volume', 44)
+        self.wait_for(lambda: self.volumes() == ['44'], 'Settings volume was not applied')
+        self.key(115, 1)
+        self.key(115, 0)
+        self.wait_for(lambda: self.volumes() == ['44', '45'], 'Physical key used stale volume')
+        saved = subprocess.check_output([str(self.control), 'get', 'volume'], env=self.settings_env)
+        self.assertEqual(saved, b'45\n')
+
+    def test_failed_physical_volume_change_does_not_advance_saved_level(self):
+        self.mixer.write_text('#!/bin/sh\ntouch "$NLS_AUDIO_ROOT/mixer-failed"\nexit 1\n')
+        self.key(115, 1)
+        self.key(115, 0)
+        self.wait_for(lambda: (self.dir / 'mixer-failed').exists(), 'Mixer failure was not exercised')
+        time.sleep(0.05)
+        saved = subprocess.check_output([str(self.control), 'get', 'volume'], env=self.settings_env)
+        self.assertEqual(saved, b'32\n')
+
+    def test_worker_boot_loads_persisted_volume_and_enabled_state(self):
+        self.stop()
+        self.setting('volume', 50)
+        self.setting('enabled', 0)
+        self.server = subprocess.Popen([str(self.dir / 'worker'), '--speak', str(self.path)],
+            env=dict(self.settings_env, NLS_AUDIO_INPUT=str(self.input_path), NLS_AUDIO_AMIXER=str(self.mixer),
+                     NLS_TEST_VOLUME=str(self.volume_log)), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.wait_for(self.path.exists, 'Restarted socket missing')
+        self.key(114, 1)
+        self.key(114, 0)
+        self.wait_for(lambda: self.volumes() == ['49'], 'Boot discarded persisted volume')
+
+    def test_text_reaches_engine_stdin_without_shell_interpretation(self):
+        text = 'café; $(touch unexpected) "quoted"'
+        self.send(text)
+        self.wait_for(lambda: self.heard() == text.encode() + b'\n', 'Speech was not delivered')
+        self.assertFalse((self.dir / 'unexpected').exists())
+
+    def test_new_prompt_interrupts_slow_speech(self):
+        self.send('slow')
+        self.wait_for(self.started.exists, 'First phrase did not start')
+        self.send('next item')
+        self.wait_for(lambda: self.heard() == b'next item\n', 'New phrase was delayed')
+
+    def test_immediate_duplicate_prompt_is_spoken_once(self):
+        self.send('Storage')
+        self.wait_for(lambda: self.heard() == b'Storage\n', 'First prompt missing')
+        self.send('Storage')
+        time.sleep(0.2)
+        self.assertEqual(self.heard(), b'Storage\n')
+
+    def test_returning_to_prompt_speaks_again(self):
+        for text, expected in [('Storage', b'Storage\n'),
+                               ('Books', b'Storage\nBooks\n'),
+                               ('Storage', b'Storage\nBooks\nStorage\n')]:
+            self.send(text)
+            self.wait_for(lambda: self.heard() == expected, 'Menu return was suppressed')
+
+    def test_repeated_characters_are_not_suppressed(self):
+        self.send('a', kind=2)
+        self.wait_for(lambda: self.heard() == b'a\n', 'First character missing')
+        self.send('a', kind=2)
+        self.wait_for(lambda: self.heard() == b'a\na\n', 'Repeated character missing')
+
+    def test_stop_removes_socket_and_stops_speech(self):
+        self.send('slow')
+        self.wait_for(self.started.exists, 'First phrase did not start')
+        self.stop()
+        self.assertFalse(self.path.exists())
+
+    def test_volume_press_changes_level_and_release_and_power_are_ignored(self):
+        self.key(114, 1)
+        self.key(114, 0)
+        self.key(116, 1)
+        self.key(116, 0)
+        self.wait_for(lambda: bool(self.volumes()), 'Volume key was not handled')
+        time.sleep(0.15)
+        self.assertEqual(self.volumes(), ['31'])
+
+    def test_held_volume_repeats_until_release(self):
+        self.key(115, 1)
+        self.wait_for(lambda: len(self.volumes()) >= 3, 'Held key did not repeat')
+        self.key(115, 0)
+        time.sleep(0.15)
+        count = len(self.volumes())
+        time.sleep(0.2)
+        self.assertEqual(len(self.volumes()), count)
+        self.assertEqual(self.volumes()[:3], ['33', '34', '35'])
+
+    def test_connected_volume_announces_level_and_interrupts_speech(self):
+        self.send('slow')
+        self.wait_for(self.started.exists, 'Speech did not start')
+        self.key(115, 1)
+        self.key(115, 0)
+        expected = self.step.read_bytes() + b'\nVolume up\n'
+        self.wait_for(lambda: self.heard() == expected, 'Blip and direction were not played in order')
+
+    def test_unplugged_volume_keeps_adjusting_without_headphone_speech(self):
+        self.jack.write_text('0')
+        self.key(115, 1)
+        self.key(115, 0)
+        self.wait_for(lambda: self.volumes() == ['33'], 'Volume not adjusted')
+        time.sleep(0.1)
+        self.assertEqual(self.heard(), b'')
+
+    def test_each_volume_press_replaces_previous_announcement(self):
+        self.key(115, 1)
+        self.key(115, 0)
+        self.wait_for(lambda: self.started.exists() and self.started.read_bytes() == b'Volume up', 'First direction not spoken')
+        self.key(114, 1)
+        self.key(114, 0)
+        self.wait_for(lambda: self.started.read_bytes() == b'Volume down', 'Next direction not spoken')
+
+    def test_rate_command_changes_synthesis_speed_and_announces(self):
+        self.send('rate-up', kind=9)
+        self.wait_for(lambda: self.heard() == b'Rate 22 percent\n', 'Rate percentage not announced')
+        self.assertIn('-s 160 ', self.arguments.read_text())
+
+    def test_unplugged_rate_updates_without_player_or_engine(self):
+        self.jack.write_text('0')
+        self.send('rate-up', kind=9)
+        state = self.dir / 'rate-state' / 'rate'
+        self.wait_for(state.exists, 'Backend rate not updated')
+        self.assertEqual(state.read_text().strip(), '160')
+        self.assertFalse(self.started.exists())
+        self.assertEqual(self.heard(), b'')
+
+    def test_rapid_rate_steps_survive_cancelled_announcements(self):
+        (self.dir / 'delay-control').touch()
+        for _ in range(20):
+            self.send('rate-up', kind=9)
+        state = self.dir / 'rate-state' / 'rate'
+        self.wait_for(lambda: state.exists() and state.read_text().strip() == '445',
+                      'Rapid rate commands lost an update')
+
+    def test_without_backend_volume_blips_and_text_and_rate_are_noops(self):
+        self.stop()
+        self.server = subprocess.Popen(
+            [str(self.dir / 'worker'), '--speak', str(self.path)],
+            env=dict(self.settings_env, **jack_environment(self.dir)[1],
+                     NLS_AUDIO_SYNTHESIZER='', NLS_AUDIO_INITIAL_VOLUME='40',
+                     NLS_AUDIO_APLAY=str(self.player), NLS_AUDIO_AMIXER=str(self.mixer),
+                     NLS_AUDIO_INPUT=str(self.input_path), NLS_AUDIO_STEP_WAV=str(self.step),
+                     NLS_TEST_OUTPUT=str(self.output), NLS_TEST_VOLUME=str(self.volume_log)),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.wait_for(self.path.exists, 'Audio socket missing')
+        self.send('ignored')
+        self.send('rate-up', kind=9)
+        self.key(115, 1)
+        self.key(115, 0)
+        self.wait_for(lambda: self.heard() == self.step.read_bytes() + b'\n', 'Audio-only step missing')
+        self.assertEqual(self.volumes(), ['41'])
+        self.assertFalse(self.started.exists())
+
+    def test_reaching_maximum_and_pressing_again_plays_boundary_sound(self):
+        for count in range(1, 26):
+            self.key(115, 1)
+            self.key(115, 0)
+            self.wait_for(lambda: len(self.volumes()) >= count, 'Volume press not handled')
+        sound = self.boundary.read_bytes() + b'\n'
+        self.wait_for(lambda: self.heard().endswith(sound), 'No beep at maximum volume')
+        self.key(115, 1)
+        self.key(115, 0)
+        self.wait_for(lambda: self.heard().count(sound) >= 2, 'Maximum repeated direction speech instead of beep')
+        self.assertEqual(self.volumes()[-1], '57')

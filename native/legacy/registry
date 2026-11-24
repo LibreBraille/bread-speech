@@ -1,0 +1,3 @@
+#!/bin/sh
+[ "${1:-}" != restore-native ] || exit 0
+exec "${NLS_AUDIO_ROOT:-}/opt/lib/bread-native-speech/registry" "$@"

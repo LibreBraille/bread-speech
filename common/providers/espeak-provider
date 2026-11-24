@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+engine=${NLS_SPEECH_ESPEAK:-${NLS_AUDIO_ROOT:-}/usr/bin/espeak}
+case "${1:-}" in
+    voices)
+        [ "$#" -eq 1 ] || exit 2
+        "$engine" --voices | awk 'NR > 1 && NF >= 4 {
+            language=$2; gsub(/_/, "-", language); split(language, parts, "-")
+            language=parts[1]
+            if (parts[2] ~ /^[a-zA-Z][a-zA-Z]$/) language=language "-" parts[2]
+            print $2 "\t" $4 "\t" language
+        }'
+        "$engine" --voices=variant | awk 'NR > 1 && NF >= 4 {
+            variant=$5; sub(/^.*\//, "", variant)
+            print "en-us+" variant "\tEnglish US " $4 "\ten-US"
+        }';;
+    synthesize)
+        [ "$#" -eq 3 ] || exit 2
+        exec "$engine" --stdin --stdout -v "$2" -s "$3" -a 40 -b 1;;
+    *) exit 2;;
+esac

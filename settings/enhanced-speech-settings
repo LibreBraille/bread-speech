@@ -1,0 +1,4 @@
+#!/bin/sh
+# Settings and speech share the same managed executable-binding lifecycle.
+set -eu
+. "${NLS_AUDIO_ROOT:-}/opt/lib/enhanced-speech-settings/managed-launcher"
