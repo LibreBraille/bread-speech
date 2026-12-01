@@ -1,0 +1,9 @@
+# Speech keys for the eReader (_NLSBR20) keymaps: the stock Braille Reader bindings,
+# free on the eReader. nls-audio adds them at boot (installed in /opt/lib/nls-audio/keys).
+# firmware	keymap	context	create	command
+3.0.1	baker	baker	0	<command id="ToggleTTS" shortcut="Previous+Dots9" label="Previous+Space" />
+3.0.1	baker	baker	0	<command id="StopTTS" shortcut="Dots234579" label="Backspace+T" />
+3.0.1	BaseApp	BaseApp	0	<command id="StopTTS" shortcut="Dots789" label="Enter+BackSpace" />
+3.1.0	baker	baker	0	<command id="ToggleTTS" shortcut="Previous+Dots9" label="Previous+Space" />
+3.1.0	baker	baker	0	<command id="StopTTS" shortcut="Dots234579" label="Backspace+T" />
+3.1.0	BaseApp	BaseApp	0	<command id="StopTTS" shortcut="Dots789" label="Enter+BackSpace" />

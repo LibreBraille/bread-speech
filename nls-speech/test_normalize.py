@@ -14,7 +14,7 @@ class Normalize(unittest.TestCase):
         cls.root = Path(cls.work.name); cls.binary = cls.root / 'normalize'
         source = BASE / 'normalize.c'
         assert source.exists(), 'Missing braille echo normalizer'
-        subprocess.run(['gcc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(cls.binary)], check=True)
+        subprocess.run(['gcc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(BASE.parent / 'include'), str(source), '-o', str(cls.binary)], check=True)
         cls.bus = cls.root / 'gdbus'
         cls.bus.write_text("""#!/bin/sh
 case "$*" in
@@ -61,5 +61,20 @@ esac
     def test_translator_id_quotes_remain_one_argument(self):
         output, args = self.run_text('\u2801', TEST_INFO="((1, 'en', false, 'Reader\\\'s table'),)")
         self.assertEqual(output, 'a'); self.assertIn("Reader's table\n", args)
+
+    def test_firmware_pauses_become_spaces_or_punctuation_and_trail_silently(self):
+        for text, expected in (
+                ('user settings\\pau=100\\\\pau=300\\', 'user settings'),
+                ('speech settings\\pau=100\\: \\pau=100\\ on\\pau=100\\\\pau=300\\', 'speech settings :   on'),
+                ('one\\pau=300\\two', 'one, two'),
+                ('one.\\pau=600\\two', 'one. two'),
+                ('one\\pau=600\\two', 'one. two'),
+                ('bad\\pau=x\\tag', 'bad\\pau=x\\tag')):
+            output, args = self.run_text(text)
+            self.assertEqual(output, expected); self.assertIsNone(args)
+
+    def test_spelled_text_becomes_separate_letters(self):
+        output, _ = self.run_text('file \\rms=1\\ab c\\rms=0\\ saved')
+        self.assertEqual(output, 'file a b c   saved')
 
 if __name__ == '__main__': unittest.main()

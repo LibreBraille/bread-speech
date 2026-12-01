@@ -1,5 +1,6 @@
 #!/bin/sh
-# Build the NLS speech capture adapter and the braille echo normalizer.
+# Build the NLS speech adapter (capture.cpp from nls-audio and audioclient.cpp)
+# and the braille echo normalizer.
 #
 #   sh nls-speech/build.sh SYSROOT NLS_AUDIO OUT
 #
@@ -26,13 +27,14 @@ libstdcxx=$(pick "$sysroot/usr/lib/arm-linux-gnueabihf" 'libstdc++.so.6.*')
 libdl=$(pick "$sysroot/lib/arm-linux-gnueabihf" 'libdl-*.so')
 libc=$(pick "$sysroot/lib/arm-linux-gnueabihf" 'libc-*.so')
 libgcc_s=$(pick "$sysroot/lib/arm-linux-gnueabihf" 'libgcc_s.so.1')
+libpthread=$(pick "$sysroot/lib/arm-linux-gnueabihf" 'libpthread-*.so')
 cd "$here"
 arm-linux-gnueabihf-g++ -std=c++17 -O2 -shared -fPIC -fno-rtti \
     -D_TIME_BITS=32 -D_FILE_OFFSET_BITS=32 \
     -Wall -Wextra -Werror -mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard \
-    -fno-tree-vectorize -nodefaultlibs "$audio/capture.cpp" \
-    "$libstdcxx" "$libdl" "$libc" "$libgcc_s" -lgcc \
+    -fno-tree-vectorize -nodefaultlibs "$audio/capture.cpp" audioclient.cpp \
+    "$libstdcxx" "$libdl" "$libpthread" "$libc" "$libgcc_s" -lgcc \
     -o "$out/nls-audio-capture.so"
 arm-linux-gnueabihf-gcc -std=gnu11 -O2 -static -Wall -Wextra -Werror \
     -mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard \
-    normalize.c -o "$out/normalize"
+    -I../include normalize.c -o "$out/normalize"

@@ -60,6 +60,7 @@ text=sys.stdin.buffer.read()
 Path(os.environ['NLS_TEST_STARTED']).write_bytes(text)
 Path(os.environ['NLS_TEST_ARGUMENTS']).write_text(' '.join(sys.argv[1:]))
 if text == b'slow': time.sleep(10)
+if text.startswith(b'wait'): time.sleep(0.4)
 sys.stdout.buffer.write(text)
 ''')
         self.player.write_text('''#!/usr/bin/python3
@@ -136,6 +137,73 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
 
     def setting(self, key, value):
         subprocess.run([str(self.control), 'set', key, str(value)], env=self.settings_env, check=True)
+
+    def queue(self, text, priority=3, flush=False):
+        packet = struct.pack('<4sBBBBI', b'NLA1', 12, 2 if flush else 0, priority, 0, os.getpid()) + text.encode()
+        self.sender.sendto(packet, str(self.path))
+
+    def stop_queue(self, priority):
+        self.sender.sendto(struct.pack('<4sBBBBI', b'NLA1', 14, 0, priority, 0, os.getpid()), str(self.path))
+
+    def subscribed(self):
+        events = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(events.close)
+        name = b'\0nls-speech-test-%d' % os.getpid()
+        events.bind(name)
+        events.settimeout(2)
+        self.sender.sendto(struct.pack('<4sBBBBI', b'NLA1', 13, 0, 0, 0, os.getpid()) + name, str(self.path))
+        time.sleep(0.05)
+        return events
+
+    def busy(self):
+        return (self.dir / 'queues').read_text()
+
+    def test_queued_phrases_play_in_order(self):
+        self.queue('wait one')
+        self.queue('two')
+        self.queue('three')
+        self.wait_for(lambda: self.heard() == b'wait one\ntwo\nthree\n', 'Queued phrases were not said in order')
+
+    def test_interrupting_phrase_clears_its_queue(self):
+        self.queue('slow')
+        self.wait_for(self.started.exists, 'First phrase did not start')
+        self.queue('dropped')
+        self.queue('next', flush=True)
+        self.wait_for(lambda: self.heard() == b'next\n', 'Interrupting phrase was delayed')
+        time.sleep(0.2)
+        self.assertEqual(self.heard(), b'next\n')
+
+    def test_more_important_speech_cuts_in_and_the_phrase_is_said_again(self):
+        self.queue('wait reading', priority=4)
+        self.wait_for(self.started.exists, 'Reading did not start')
+        self.queue('notification', priority=1)
+        self.wait_for(lambda: self.heard() == b'notification\nwait reading\n', 'Reading did not resume after the notification')
+
+    def test_less_important_speech_waits(self):
+        self.queue('wait urgent', priority=1)
+        self.queue('later', priority=3)
+        self.wait_for(lambda: self.heard() == b'wait urgent\nlater\n', 'Less important speech did not wait')
+
+    def test_drained_queue_is_reported_and_state_is_published(self):
+        events = self.subscribed()
+        self.assertEqual(self.busy(), '00000')
+        self.queue('wait one', priority=2)
+        self.wait_for(lambda: self.busy() == '00100', 'Busy queue was not published')
+        packet = events.recv(64)
+        self.assertEqual(packet[:7], b'NLA1\x0f\x00\x02')
+        self.assertEqual(self.heard(), b'wait one\n')
+        self.assertEqual(self.busy(), '00000')
+
+    def test_stopping_a_queue_stops_its_speech_and_reports_it(self):
+        events = self.subscribed()
+        self.queue('slow')
+        self.wait_for(self.started.exists, 'Phrase did not start')
+        self.queue('after')
+        self.stop_queue(3)
+        self.assertEqual(events.recv(64)[:7], b'NLA1\x0f\x00\x03')
+        self.wait_for(lambda: self.busy() == '00000', 'Stopped queue stayed busy')
+        time.sleep(0.2)
+        self.assertEqual(self.heard(), b'')
 
     def test_keyboard_echo_off_suppresses_input_kinds_but_keeps_prompts(self):
         self.setting('keyboard_echo', 0)

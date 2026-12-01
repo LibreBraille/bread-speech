@@ -4,6 +4,7 @@
  */
 #define _GNU_SOURCE
 #include "catalog.h"
+#include "tags.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -289,19 +290,15 @@ extern char **environ;
 static size_t prepare_segment(Text *t, char *output, int word_tracking) {
     size_t used = 0; t->segment_start = t->cursor;
     while (t->cursor < t->length && used < 512) {
-        size_t at = t->cursor;
-        if (t->value[at] == '\\' && t->length-at >= 7 &&
-            (!strncmp(t->value+at,"\\rms=0\\",7) || !strncmp(t->value+at,"\\rms=1\\",7))) {
+        size_t at = t->cursor, size; unsigned value;
+        int tag = t->value[at] == '\\' ? bread_tag(t->value+at, t->length-at, &size, &value) : BREAD_TAG_NONE;
+        if (tag == BREAD_TAG_SPELL) {
             if (used) break;
-            t->spelling = t->value[at+5] == '1'; t->cursor += 7; t->segment_start = t->cursor; continue;
+            t->spelling = (int)value; t->cursor += size; t->segment_start = t->cursor; continue;
         }
-        if (t->value[at] == '\\' && t->length-at >= 7 && !strncmp(t->value+at,"\\pau=",5)) {
-            size_t end = at + 5; unsigned ms = 0;
-            while (end < t->length && t->value[end] >= '0' && t->value[end] <= '9' && ms <= 10000) ms = ms*10+(unsigned)(t->value[end++]-'0');
-            if (end < t->length && t->value[end] == '\\' && end > at+5 && ms <= 10000) {
-                if (used) break;
-                t->cursor = end+1; t->silence = ms*22050U/1000U*2U; break;
-            }
+        if (tag == BREAD_TAG_PAUSE) {
+            if (used) break;
+            t->cursor = at+size; t->silence = value*22050U/1000U*2U; break;
         }
         unsigned char c = (unsigned char)t->value[at];
         size_t width = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;

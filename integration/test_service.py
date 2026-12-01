@@ -61,7 +61,7 @@ class ServiceTests(unittest.TestCase):
         subprocess.run(['gcc', '-O2', str(AUDIO / 'listen.c'), '-o', str(self.lib / 'worker')], check=True)
         subprocess.run(['gcc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(AUDIO / 'control.c'),
                         '-o', str(self.lib / 'control')], check=True)
-        subprocess.run(['gcc', '-O2', str(BASE / 'nls-speech/normalize.c'), '-o', str(self.root / 'opt/lib/nls-speech/normalize')], check=True)
+        subprocess.run(['gcc', '-O2', '-I' + str(BASE / 'include'), str(BASE / 'nls-speech/normalize.c'), '-o', str(self.root / 'opt/lib/nls-speech/normalize')], check=True)
         subprocess.run(['g++', '-shared', '-fPIC', str(AUDIO / 'capture.cpp'), '-ldl',
                         '-DNLS_AUDIO_ONLY', '-o', str(self.adapter)], check=True)
         self.apps = self.root / 'etc/init.d/S62apps'
