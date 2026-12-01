@@ -16,29 +16,33 @@ import stage
 
 class StagedFilesTests(unittest.TestCase):
     def test_menu_profiles_ship_complete_pins_for_the_known_patches(self):
+        # Speech settings is a plugin of the Settings host, which carries the
+        # Settings pins; nls-audio still pins the libraries it wraps.
         profiles = [
-            ('firmware', 'firmware-nls', 'settings/firmware',
-             'f1737d8912db4367c478fbb0eda4045f41b524323eade9c18f21dc1f83853bc0',
+            ('firmware', 'f1737d8912db4367c478fbb0eda4045f41b524323eade9c18f21dc1f83853bc0',
              'e4ed258f7be7d2753ed50a99827f7042c1f5e8bbcc1566c24a7c153c9fdd7a8e'),
-            ('firmware-3.1', 'firmware-nls-3.1', 'settings/firmware-3.1',
-             'fd34a7ccc11acac71ecfca48266ca39b1f6a008c7a9c575bd12986c743740e22',
-             '2bf9889b13c798bdab92a2107a6789d7383eb990a83580820e8d8e7c93b14b2e'),
-            (None, 'firmware-braille', 'settings/firmware-braille',
-             '6a4549e1891f451394d54c4c10383b311b6e253d77d7074f49e3443510b07f87',
-             'f745bbb0760ea39a58e0e33a187be1b7a6a25189d4a402500f3a7834fe30c517')]
-        for audio, settings, source, original_hash, menu_hash in profiles:
-            variants = [('enhanced-speech-settings', settings, source)]
-            if audio:
-                variants.append(('nls-audio', audio, audio))
-            for name, target, original in variants:
-                with self.subTest(profile=settings, package=name):
-                    files = stage.payload(name)
-                    stock = ((AUDIO if audio and original == audio else BASE) / (original + '.sha256')).read_bytes()
-                    self.assertIn(original_hash.encode(), stock)
-                    alternate = stock.replace(original_hash.encode(), menu_hash.encode())
-                    path = f'opt/lib/{name}/{target}-menus.sha256'
-                    self.assertIn(path, files.keys())
-                    self.assertEqual(files[path][0], alternate)
+            ('firmware-3.1', 'fd34a7ccc11acac71ecfca48266ca39b1f6a008c7a9c575bd12986c743740e22',
+             '2bf9889b13c798bdab92a2107a6789d7383eb990a83580820e8d8e7c93b14b2e')]
+        for audio, original_hash, menu_hash in profiles:
+            with self.subTest(profile=audio):
+                files = stage.payload('nls-audio')
+                stock = (AUDIO / (audio + '.sha256')).read_bytes()
+                self.assertIn(original_hash.encode(), stock)
+                alternate = stock.replace(original_hash.encode(), menu_hash.encode())
+                path = f'opt/lib/nls-audio/{audio}-menus.sha256'
+                self.assertIn(path, files.keys())
+                self.assertEqual(files[path][0], alternate)
+
+    def test_settings_ships_a_plugin_registration_and_no_launcher(self):
+        files = stage.payload('enhanced-speech-settings')
+        conf = files['opt/etc/bread-menu/settings.d/enhanced-speech-settings.conf']
+        self.assertEqual(conf[1], 0o644)
+        self.assertIn(b'type=plugin\n', conf[0])
+        self.assertIn(b'library=/opt/lib/enhanced-speech-settings/enhanced-speech-settings.so\n', conf[0])
+        self.assertIn('opt/lib/enhanced-speech-settings/enhanced-speech-settings.so', files)
+        for gone in ('opt/bin/enhanced-speech-settings', 'opt/lib/enhanced-speech-settings/launcher',
+                     'opt/lib/enhanced-speech-settings/boot-hook'):
+            self.assertNotIn(gone, files)
 
 
 class ServiceTests(unittest.TestCase):
