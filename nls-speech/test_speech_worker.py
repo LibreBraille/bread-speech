@@ -205,6 +205,18 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
         time.sleep(0.2)
         self.assertEqual(self.heard(), b'')
 
+    def test_speech_toggle_silences_captured_speech_but_not_the_firmware_own(self):
+        config = self.dir / 'mnt/profile/userprofile/globalConfig.xml'
+        config.parent.mkdir(parents=True)
+        config.write_text('<BrailleReaderProfile>\n\t<Setting name="TTSStatus">false</Setting>\n</BrailleReaderProfile>\n')
+        self.send('captured')
+        self.queue('firmware')
+        self.wait_for(lambda: self.heard() == b'firmware\n', 'The firmware phrase was not said')
+        config.write_text('<BrailleReaderProfile>\n\t<Setting name="TTSStatus">true</Setting>\n</BrailleReaderProfile>\n')
+        os.utime(config, ns=(time.time_ns() + 10**9, time.time_ns() + 10**9))
+        self.send('captured again')
+        self.wait_for(lambda: self.heard() == b'firmware\ncaptured again\n', 'Speech did not come back on')
+
     def test_keyboard_echo_off_suppresses_input_kinds_but_keeps_prompts(self):
         self.setting('keyboard_echo', 0)
         for kind in (2, 6, 7):
