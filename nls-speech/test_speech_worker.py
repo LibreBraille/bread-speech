@@ -229,6 +229,68 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
         self.assertEqual(events.recv(64)[:7], b'NLA1\x0f\x00\x03')
         self.assertEqual(self.heard(), b'wait next\n')
 
+    def reader(self):
+        events = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(events.close)
+        events.bind(b'\0nls-speech-%d' % os.getpid())
+        events.settimeout(3)
+        return events
+
+    def chunk(self, connection, sequence, text):
+        self.sender.sendto(struct.pack('<4sBBBBIII', b'NLA1', 16, 0, 4, 0, os.getpid(), connection, sequence)
+                           + text.encode(), str(self.path))
+
+    def connection_command(self, kind, connection, flags=0):
+        self.sender.sendto(struct.pack('<4sBBBBII', b'NLA1', kind, flags, 0, 0, os.getpid(), connection), str(self.path))
+
+    def chunk_event(self, events):
+        packet = events.recv(64)
+        self.assertEqual(packet[:5], b'NLA1\x11')
+        return struct.unpack('<II', packet[12:20]) + (packet[6],)
+
+    def test_reading_chunks_play_in_order_and_report_each_end(self):
+        events = self.reader()
+        for sequence, text in enumerate(['wait one', 'two', 'three'], 1):
+            self.chunk(7, sequence, text)
+        self.assertEqual([self.chunk_event(events) for _ in range(3)], [(7, 1, 0), (7, 2, 0), (7, 3, 0)])
+        self.assertEqual(self.heard(), b'wait one\ntwo\nthree\n')
+
+    def test_interface_speech_cuts_into_reading_and_the_sentence_is_said_again(self):
+        events = self.reader()
+        self.chunk(7, 1, 'wait sentence')
+        self.wait_for(self.started.exists, 'Reading did not start')
+        self.queue('menu item')
+        self.assertEqual(self.chunk_event(events), (7, 1, 0))
+        self.assertEqual(self.heard(), b'menu item\nwait sentence\n')
+
+    def test_stopping_a_connection_drops_its_chunks(self):
+        events = self.reader()
+        self.chunk(7, 1, 'slow')
+        self.chunk(7, 2, 'later')
+        self.chunk(8, 1, 'other book')
+        self.wait_for(self.started.exists, 'Reading did not start')
+        self.connection_command(18, 7)
+        self.assertEqual(sorted(self.chunk_event(events) for _ in range(3)), [(7, 1, 1), (7, 2, 1), (8, 1, 0)])
+        self.assertEqual(self.heard(), b'other book\n')
+
+    def test_a_paused_connection_waits_and_says_its_sentence_again_on_resume(self):
+        events = self.reader()
+        self.chunk(7, 1, 'wait sentence')
+        self.wait_for(self.started.exists, 'Reading did not start')
+        self.connection_command(19, 7, flags=1)
+        time.sleep(0.6)
+        self.assertEqual(self.heard(), b'')
+        self.connection_command(19, 7, flags=0)
+        self.assertEqual(self.chunk_event(events), (7, 1, 0))
+        self.assertEqual(self.heard(), b'wait sentence\n')
+
+    def test_stopping_the_reading_queue_reports_its_chunks_dropped(self):
+        events = self.reader()
+        self.chunk(7, 1, 'slow')
+        self.wait_for(self.started.exists, 'Reading did not start')
+        self.stop_queue(4)
+        self.assertEqual(self.chunk_event(events), (7, 1, 1))
+
     def test_keyboard_echo_off_suppresses_input_kinds_but_keeps_prompts(self):
         self.setting('keyboard_echo', 0)
         for kind in (2, 6, 7):

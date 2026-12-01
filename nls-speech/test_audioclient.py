@@ -16,6 +16,7 @@ FIXTURE = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 static void note(const char *what) {
@@ -23,12 +24,41 @@ static void note(const char *what) {
 }
 namespace libaudioclient {
 enum MessagePriority { Notification = 1, Normal = 3 };
+struct GenericTag { virtual ~GenericTag() {} };
+struct Position { std::shared_ptr<GenericTag> tag; int offset, extra; };
+struct Stopped { std::shared_ptr<GenericTag> tag; int offset, extra; bool valid; };
+struct BufferConnection {
+    bool isSpaceAvailable();
+    void setCurrentTag(std::shared_ptr<GenericTag>);
+    Position getCurrentPosition();
+    Stopped stop(bool, bool, bool);
+    void monitorEndOfBuffer();
+    bool isPlaying();
+};
+struct TTSBufferConnection : BufferConnection {
+    void addString(const std::string &, int, bool);
+    std::string getPath();
+};
 struct DBusAudioServerProxy {
     void playMixed(MessagePriority, const std::vector<unsigned char> &, const bool &);
     bool queueIsEmpty(MessagePriority);
     void stopQueue(MessagePriority);
     void registerQueueDoneEventCallback(std::function<void(MessagePriority)>);
+    std::shared_ptr<TTSBufferConnection> createTtsBufferConnection(const std::string &, const std::string &);
 };
+}
+namespace libaudioclient {
+bool BufferConnection::isSpaceAvailable() { note("stock isSpaceAvailable"); return false; }
+void BufferConnection::setCurrentTag(std::shared_ptr<GenericTag>) { note("stock setCurrentTag"); }
+Position BufferConnection::getCurrentPosition() { note("stock getCurrentPosition"); return {}; }
+Stopped BufferConnection::stop(bool, bool, bool) { note("stock stop"); return {}; }
+void BufferConnection::monitorEndOfBuffer() { note("stock monitorEndOfBuffer"); }
+bool BufferConnection::isPlaying() { note("stock isPlaying"); return false; }
+void TTSBufferConnection::addString(const std::string &, int, bool) { note("stock addString"); }
+std::string TTSBufferConnection::getPath() { note("stock getPath"); return "stock"; }
+std::shared_ptr<TTSBufferConnection> DBusAudioServerProxy::createTtsBufferConnection(const std::string &, const std::string &) {
+    note("stock createTtsBufferConnection"); return nullptr;
+}
 void DBusAudioServerProxy::playMixed(MessagePriority, const std::vector<unsigned char> &, const bool &) { note("stock playMixed"); }
 bool DBusAudioServerProxy::queueIsEmpty(MessagePriority) { note("stock queueIsEmpty"); return true; }
 void DBusAudioServerProxy::stopQueue(MessagePriority) { note("stock stopQueue"); }
@@ -60,15 +90,34 @@ DRIVER = r'''
 #include <string>
 #include <thread>
 #include <vector>
+#include <atomic>
+#include <memory>
 namespace libaudioclient {
 enum MessagePriority { Notification = 1, Normal = 3 };
+struct GenericTag { virtual ~GenericTag() {} };
+struct Position { std::shared_ptr<GenericTag> tag; int offset, extra; };
+struct Stopped { std::shared_ptr<GenericTag> tag; int offset, extra; bool valid; };
+struct BufferConnection {
+    bool isSpaceAvailable();
+    void setCurrentTag(std::shared_ptr<GenericTag>);
+    Position getCurrentPosition();
+    Stopped stop(bool, bool, bool);
+    void monitorEndOfBuffer();
+    bool isPlaying();
+};
+struct TTSBufferConnection : BufferConnection {
+    void addString(const std::string &, int, bool);
+    std::string getPath();
+};
 struct DBusAudioServerProxy {
     void playMixed(MessagePriority, const std::vector<unsigned char> &, const bool &);
     bool queueIsEmpty(MessagePriority);
     void stopQueue(MessagePriority);
     void registerQueueDoneEventCallback(std::function<void(MessagePriority)>);
+    std::shared_ptr<TTSBufferConnection> createTtsBufferConnection(const std::string &, const std::string &);
 };
 }
+struct PlaybackTag : libaudioclient::GenericTag { int start; explicit PlaybackTag(int s) : start(s) {} };
 struct Capabilities { bool hasTTSAvailable() const; };
 struct HWLabel { std::string text; };
 struct Displayer { void playAudioLabel(const HWLabel &, bool); };
@@ -111,6 +160,30 @@ int main(int argc, char **argv) {
         proxy.registerQueueDoneEventCallback([&heard](libaudioclient::MessagePriority p) { heard = p; });
         for (int i = 0; i < 200 && heard < 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         std::printf("done %d\n", heard);
+    }
+    if (command == "read" || command == "read-stop") {
+        auto connection = proxy.createTtsBufferConnection("book-player", "");
+        std::printf("path %s\n", connection->getPath().substr(0, 8).c_str());
+        std::atomic<int> ended{0};
+        std::function<void()> end = [&ended] { ++ended; };
+        reinterpret_cast<std::function<void()> *>(reinterpret_cast<unsigned char *>(connection.get()) + 0x48)->swap(end);
+        for (int i = 1; i <= 3; ++i) {
+            connection->setCurrentTag(std::make_shared<PlaybackTag>(i * 10));
+            const std::string text = "sentence " + std::to_string(i);
+            connection->addString(text, static_cast<int>(text.size()), false);
+        }
+        std::printf("space %d playing %d\n", connection->isSpaceAvailable(), connection->isPlaying());
+        std::fflush(stdout);
+        if (command == "read-stop") {
+            auto stopped = connection->stop(false, true, true);
+            std::printf("stopped %d valid %d\n", static_cast<PlaybackTag *>(stopped.tag.get())->start, stopped.valid);
+        } else {
+            connection->monitorEndOfBuffer();
+            for (int i = 0; i < 300 && !ended; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            auto position = connection->getCurrentPosition();
+            std::printf("ended %d at %d playing %d\n", ended.load(),
+                        position.tag ? static_cast<PlaybackTag *>(position.tag.get())->start : -1, connection->isPlaying());
+        }
     }
     std::fflush(stdout);
     return 0;
@@ -204,6 +277,42 @@ class AudioClientTests(unittest.TestCase):
         output, errors = process.communicate(timeout=5)
         self.assertEqual(output.split('\n')[0], 'done 3', errors)
         self.assertEqual(self.stock_calls(), ['stock register'])
+
+
+
+
+class ReadAloudTests(AudioClientTests):
+    test_speech_is_available = None
+    def chunk(self):
+        kind, flags, priority, payload = self.packet()
+        self.assertEqual((kind, priority), (16, 4))
+        return struct.unpack('<II', payload[:8]) + (payload[8:].decode(),)
+
+    def test_sentences_stream_with_flow_control_and_the_end_of_the_buffer(self):
+        process = self.start('read')
+        kind, _, _, name = self.packet()
+        self.assertEqual(kind, 13)
+        chunks = [self.chunk() for _ in range(3)]
+        connection = chunks[0][0]
+        self.assertEqual([c[1:] for c in chunks], [(1, 'sentence 1'), (2, 'sentence 2'), (3, 'sentence 3')])
+        self.assertEqual(process.stdout.readline(), 'path tts_nls_\n')
+        self.assertEqual(process.stdout.readline(), 'space 0 playing 1\n')
+        # Sentence 2 ends: 1 and 2 are done, 3 is being said; then 3 ends.
+        self.worker.sendto(struct.pack('<4sBBBBIII', b'NLA1', 17, 0, 0, 0, 0, connection, 2), name)
+        self.worker.sendto(struct.pack('<4sBBBBIII', b'NLA1', 17, 0, 0, 0, 0, connection, 3), name)
+        output, errors = process.communicate(timeout=5)
+        self.assertEqual(output, 'ended 1 at 30 playing 0\n', errors)
+        self.assertEqual(self.stock_calls(), [])
+        self.assertEqual(self.packet()[0], 18)
+
+    def test_stopping_reports_the_sentence_being_said_and_stops_the_connection(self):
+        process = self.start('read-stop')
+        self.packet()
+        chunks = [self.chunk() for _ in range(3)]
+        output, errors = process.communicate(timeout=5)
+        self.assertIn('stopped 10 valid 1\n', output, errors)
+        kind, _, _, payload = self.packet()
+        self.assertEqual((kind, struct.unpack('<I', payload[:4])[0]), (18, chunks[0][0]))
 
 
 if __name__ == '__main__':

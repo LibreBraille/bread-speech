@@ -16,6 +16,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
+#include <map>
+#include <memory>
+#include <new>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <functional>
@@ -39,6 +43,37 @@ std::mutex lock;
 std::vector<Callback> callbacks;
 int listener = -1;
 long long sent_at[queues];
+
+// Book read-aloud's speech buffer: 3.1's server cannot make one (its shared
+// memory is only for PCM connections), so the adapter hands out its own
+// object and answers every BufferConnection call on it. The app swaps its
+// end-of-buffer std::function<void()> into the object at +0x48, and reads
+// nothing else directly. Other connections (BARD's PCM) go to the stock code.
+using Tag = std::shared_ptr<void>;
+struct Chunk { unsigned sequence; Tag tag; };
+struct Connection {
+    unsigned id = 0, sequence = 0;
+    std::string path;
+    Tag pending, spoken;
+    std::deque<Chunk> outstanding;
+    bool playing = false, draining = false, monitoring = false;
+};
+constexpr std::size_t object_size = 0x80;
+constexpr std::size_t end_callback = 0x48;
+std::map<const void *, Connection> connections;
+unsigned next_connection = 1;
+void inert() {}
+void (*const inert_table[16])() = {inert, inert, inert, inert, inert, inert, inert, inert,
+                                    inert, inert, inert, inert, inert, inert, inert, inert};
+
+// The stock object's flags, for anything that reads them directly: playing
+// and draining before the callback, monitoring after it (+0x58 on ARM).
+void mirror(void *object, const Connection &c) {
+    auto bytes = static_cast<unsigned char *>(object);
+    bytes[0x44] = c.playing; bytes[0x45] = c.draining;
+    bytes[end_callback + sizeof(std::function<void()>)] = c.monitoring;
+}
+static_assert(end_callback + sizeof(std::function<void()>) < object_size, "connection object too small");
 
 const char *socket_path() {
     const char *path = std::getenv("NLS_AUDIO_CAPTURE_SOCKET");
@@ -78,6 +113,31 @@ bool send(unsigned char kind, unsigned char flags, unsigned char priority, const
     }
     errno = saved_errno;
     return delivered;
+}
+
+void send_connection(unsigned char kind, unsigned char flags, unsigned id, const unsigned *sequence = nullptr,
+                     const std::string *text = nullptr) {
+    std::string payload(sequence ? 8 : 4, '\0');
+    for (unsigned i = 0; i < 4; ++i) {
+        payload[i] = static_cast<char>((id >> (8 * i)) & 0xff);
+        if (sequence) payload[4 + i] = static_cast<char>((*sequence >> (8 * i)) & 0xff);
+    }
+    if (text) payload += *text;
+    send(kind, flags, 4, payload.data(), payload.size());
+}
+
+// The end-of-buffer callback runs without the lock: it calls back in.
+void end_of_buffer(const void *object) {
+    std::function<void()> callback;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        const auto found = connections.find(object);
+        if (found == connections.end() || !found->second.monitoring || !found->second.outstanding.empty()) return;
+        const auto stored = reinterpret_cast<const std::function<void()> *>(
+            static_cast<const unsigned char *>(object) + end_callback);
+        if (*stored) callback = *stored;
+    }
+    try { if (callback) callback(); } catch (...) {}
 }
 
 void say(int priority, bool flush, const std::string &text) {
@@ -129,7 +189,36 @@ void *receive_events(void *) {
     for (;;) {
         const ssize_t size = recv(listener, packet, sizeof packet, 0);
         if (size < 0) { if (errno == EINTR) continue; return nullptr; }
-        if (size < 12 || std::memcmp(packet, "NLA1", 4) || packet[4] != 15 || packet[6] >= queues) continue;
+        if (size < 12 || std::memcmp(packet, "NLA1", 4)) continue;
+        if ((packet[4] == 17 && size >= 20) || (packet[4] == 20 && size >= 16)) {
+            unsigned id = 0, sequence = 0;
+            for (unsigned i = 0; i < 4; ++i) {
+                id |= static_cast<unsigned>(packet[12 + i]) << (8 * i);
+                if (packet[4] == 17) sequence |= static_cast<unsigned>(packet[16 + i]) << (8 * i);
+            }
+            const void *ended = nullptr;
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                for (auto &entry : connections) {
+                    Connection &c = entry.second;
+                    if (c.id != id) continue;
+                    // A chunk's end ends the ones queued before it too.
+                    while (packet[4] == 17 && !c.outstanding.empty() &&
+                           static_cast<int>(c.outstanding.front().sequence - sequence) <= 0) {
+                        c.spoken = c.outstanding.front().tag;
+                        c.outstanding.pop_front();
+                    }
+                    if (c.outstanding.empty()) {
+                        c.playing = false;
+                        mirror(const_cast<void *>(entry.first), c);
+                        ended = entry.first;
+                    }
+                }
+            }
+            if (ended) end_of_buffer(ended);
+            continue;
+        }
+        if (packet[4] != 15 || packet[6] >= queues) continue;
         const int priority = packet[6];
         std::vector<QueueDone> waiting;
         {
@@ -177,6 +266,17 @@ bool queue_busy(int priority) {
 template <typename Function> Function original(const char *symbol) {
     return reinterpret_cast<Function>(dlsym(RTLD_NEXT, symbol));
 }
+
+Connection *ours(const void *object) {
+    const auto found = connections.find(object);
+    return found == connections.end() ? nullptr : &found->second;
+}
+
+// The tag of the sentence being said: the oldest unfinished chunk's.
+Tag position(const Connection &c) { return c.outstanding.empty() ? c.spoken : c.outstanding.front().tag; }
+
+struct Position { Tag tag; int offset; int extra; };
+struct Stopped { Tag tag; int offset; int extra; bool valid; };
 
 } // namespace
 
@@ -275,4 +375,215 @@ AUDIO_CLIENT(unregister_done, "_ZN14libaudioclient20DBusAudioServerProxy32unregi
     using Unregister = void (*)(void *);
     if (const auto stock = original<Unregister>("_ZN14libaudioclient20DBusAudioServerProxy32unregisterQueueDoneEventCallbackEv"))
         stock(proxy);
+}
+
+// Book read-aloud: see Connection above.
+AUDIO_CLIENT(create_tts_connection, "_ZN14libaudioclient20DBusAudioServerProxy25createTtsBufferConnectionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+             std::shared_ptr<void>, (void *, const std::string &, const std::string &)) {
+    // The results below are C++ class types, returned the way the firmware's
+    // own functions return them (through a hidden pointer).
+    std::shared_ptr<void> result;
+    try {
+        auto object = static_cast<unsigned char *>(::operator new(object_size));
+        std::memset(object, 0, object_size);
+        *reinterpret_cast<void (*const **)()>(object) = inert_table;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            Connection &c = connections[object];
+            c.id = next_connection++;
+            c.path = "tts_nls_" + std::to_string(getpid()) + "_" + std::to_string(c.id);
+            subscribe();
+        }
+        result = std::shared_ptr<void>(object, [](void *gone) {
+            std::function<void()> callback;
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                const auto found = connections.find(gone);
+                if (found != connections.end()) {
+                    send_connection(18, 0, found->second.id);
+                    connections.erase(found);
+                }
+                auto stored = reinterpret_cast<std::function<void()> *>(static_cast<unsigned char *>(gone) + end_callback);
+                callback.swap(*stored);
+            }
+            ::operator delete(gone);
+        });
+    } catch (...) {}
+    return result;
+}
+
+#define BUFFER(local, symbol, result, args) AUDIO_CLIENT(local, "_ZN14libaudioclient" symbol, result, args)
+#define STOCK(type, symbol) original<type>("_ZN14libaudioclient" symbol)
+
+BUFFER(add_string, "19TTSBufferConnection9addStringERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEib",
+       void, (void *self, const std::string &text, int bytes, bool last)) {
+    unsigned id = 0, sequence = 0;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        Connection *c = ours(self);
+        if (!c) {
+            using Add = void (*)(void *, const std::string &, int, bool);
+            if (const auto stock = STOCK(Add, "19TTSBufferConnection9addStringERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEib"))
+                stock(self, text, bytes, last);
+            return;
+        }
+        id = c->id; sequence = ++c->sequence;
+        c->outstanding.push_back({sequence, c->pending});
+        c->playing = true; c->draining = false;
+        mirror(self, *c);
+    }
+    try {
+        const std::string chunk = text.substr(0, bytes >= 0 && static_cast<std::size_t>(bytes) < text.size()
+                                                  ? static_cast<std::size_t>(bytes) : text.size());
+        send_connection(16, 0, id, &sequence, &chunk);
+    } catch (...) {}
+}
+
+BUFFER(get_path, "19TTSBufferConnection7getPathB5cxx11Ev", std::string, (void *self)) {
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (const Connection *c = ours(self)) return c->path;
+    }
+    using Path = std::string (*)(void *);
+    const auto stock = STOCK(Path, "19TTSBufferConnection7getPathB5cxx11Ev");
+    return stock ? stock(self) : std::string();
+}
+
+BUFFER(space_available, "16BufferConnection16isSpaceAvailableEv", bool, (void *self)) {
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        // Two sentences ahead of the one being said: the reader polls twice a second.
+        if (const Connection *c = ours(self)) return c->outstanding.size() < 3;
+    }
+    using Query = bool (*)(void *);
+    const auto stock = STOCK(Query, "16BufferConnection16isSpaceAvailableEv");
+    return stock ? stock(self) : false;
+}
+
+BUFFER(set_tag, "16BufferConnection13setCurrentTagESt10shared_ptrINS_10GenericTagEE",
+       void, (void *self, Tag *tag)) {
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (Connection *c = ours(self)) { c->pending = *tag; return; }
+    }
+    using Set = void (*)(void *, Tag *);
+    if (const auto stock = STOCK(Set, "16BufferConnection13setCurrentTagESt10shared_ptrINS_10GenericTagEE")) stock(self, tag);
+}
+
+BUFFER(current_position, "16BufferConnection18getCurrentPositionEv", Position, (void *self)) {
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (const Connection *c = ours(self)) return Position{position(*c), 0, 0};
+    }
+    using Get = Position (*)(void *);
+    const auto stock = STOCK(Get, "16BufferConnection18getCurrentPositionEv");
+    return stock ? stock(self) : Position{Tag(), 0, 0};
+}
+
+BUFFER(stop_buffer, "16BufferConnection4stopEbbb",
+       Stopped, (void *self, bool drain, bool keep_monitoring, bool with_position)) {
+    unsigned id = 0;
+    Stopped result{Tag(), 0, 0, false};
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        Connection *c = ours(self);
+        if (!c) {
+            using Stop = Stopped (*)(void *, bool, bool, bool);
+            const auto stock = STOCK(Stop, "16BufferConnection4stopEbbb");
+            return stock ? stock(self, drain, keep_monitoring, with_position) : result;
+        }
+        result = Stopped{with_position ? position(*c) : Tag(), 0, 0, with_position};
+        if (!drain) { c->outstanding.clear(); id = c->id; }
+        c->playing = false; c->draining = drain; c->monitoring = !keep_monitoring;
+        mirror(self, *c);
+    }
+    if (id) send_connection(18, 0, id);
+    return result;
+}
+
+static void pause_or_resume(void *self, bool pause, const char *symbol) {
+    unsigned id = 0;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (Connection *c = ours(self)) {
+            id = c->id; c->playing = !pause && !c->outstanding.empty(); c->draining = false;
+            mirror(self, *c);
+        }
+    }
+    if (id) { send_connection(19, pause ? 1 : 0, id); return; }
+    using Toggle = void (*)(void *);
+    if (const auto stock = original<Toggle>(symbol)) stock(self);
+}
+
+BUFFER(pause_buffer, "16BufferConnection5pauseEv", void, (void *self)) {
+    pause_or_resume(self, true, "_ZN14libaudioclient16BufferConnection5pauseEv");
+}
+BUFFER(resume_buffer, "16BufferConnection6resumeEv", void, (void *self)) {
+    pause_or_resume(self, false, "_ZN14libaudioclient16BufferConnection6resumeEv");
+}
+BUFFER(fade_out, "16BufferConnection7fadeOutEi", void, (void *self, int milliseconds)) {
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (!ours(self)) {
+            using Fade = void (*)(void *, int);
+            if (const auto stock = STOCK(Fade, "16BufferConnection7fadeOutEi")) stock(self, milliseconds);
+            return;
+        }
+    }
+    pause_or_resume(self, true, nullptr);
+}
+
+BUFFER(is_playing, "16BufferConnection9isPlayingEv", bool, (void *self)) {
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (const Connection *c = ours(self)) return c->playing;
+    }
+    using Query = bool (*)(void *);
+    const auto stock = STOCK(Query, "16BufferConnection9isPlayingEv");
+    return stock ? stock(self) : false;
+}
+
+BUFFER(is_draining, "16BufferConnection10isDrainingEv", bool, (void *self)) {
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (const Connection *c = ours(self)) return c->draining;
+    }
+    using Query = bool (*)(void *);
+    const auto stock = STOCK(Query, "16BufferConnection10isDrainingEv");
+    return stock ? stock(self) : false;
+}
+
+static void set_monitoring(void *self, bool monitoring, const char *symbol) {
+    bool ended = false;
+    unsigned id = 0;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        Connection *c = ours(self);
+        if (!c) {
+            using Set = void (*)(void *);
+            if (const auto stock = original<Set>(symbol)) stock(self);
+            return;
+        }
+        c->monitoring = monitoring;
+        mirror(self, *c);
+        ended = monitoring && c->outstanding.empty();
+        id = c->id;
+    }
+    // Nothing left to say: the end arrives at once, on the event thread.
+    if (ended && listener >= 0) {
+        unsigned char packet[16] = {'N', 'L', 'A', '1', 20};
+        for (unsigned i = 0; i < 4; ++i) packet[12 + i] = static_cast<unsigned char>(id >> (8 * i));
+        sockaddr_un address{};
+        socklen_t length = sizeof address;
+        if (!getsockname(listener, reinterpret_cast<sockaddr *>(&address), &length))
+            sendto(listener, packet, sizeof packet, MSG_DONTWAIT | MSG_NOSIGNAL,
+                   reinterpret_cast<const sockaddr *>(&address), length);
+    }
+}
+
+BUFFER(monitor_end, "16BufferConnection18monitorEndOfBufferEv", void, (void *self)) {
+    set_monitoring(self, true, "_ZN14libaudioclient16BufferConnection18monitorEndOfBufferEv");
+}
+BUFFER(stop_monitoring, "16BufferConnection14stopMonitoringEv", void, (void *self)) {
+    set_monitoring(self, false, "_ZN14libaudioclient16BufferConnection14stopMonitoringEv");
 }
