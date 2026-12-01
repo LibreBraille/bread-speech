@@ -232,22 +232,26 @@ void *receive_events(void *) {
     }
 }
 
-// Each process subscribes once, on an abstract socket named for its pid.
+// Each process subscribes once, on a socket file named for its pid beside the
+// worker's (client-PID; the worker removes it when the app is gone). Not an
+// abstract name: those do not cross network namespaces.
 void subscribe() {
     if (listener >= 0) return;
     const int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return;
+    std::string path = socket_path();
+    path = path.substr(0, path.rfind('/') + 1) + "client-" + std::to_string(getpid());
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
-    const int length = std::snprintf(address.sun_path + 1, sizeof address.sun_path - 1,
-                                     "nls-speech-%d", static_cast<int>(getpid()));
-    if (bind(fd, reinterpret_cast<const sockaddr *>(&address),
-             static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + length)) < 0) { close(fd); return; }
+    if (path.size() >= sizeof address.sun_path) { close(fd); return; }
+    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    unlink(address.sun_path);
+    if (bind(fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) < 0) { close(fd); return; }
     pthread_t thread;
     listener = fd;
     if (pthread_create(&thread, nullptr, receive_events, nullptr)) { listener = -1; close(fd); return; }
     pthread_detach(thread);
-    send(13, 0, 0, address.sun_path, 1 + static_cast<std::size_t>(length));
+    send(13, 0, 0, path.data(), path.size());
 }
 
 bool queue_busy(int priority) {
@@ -587,4 +591,22 @@ BUFFER(monitor_end, "16BufferConnection18monitorEndOfBufferEv", void, (void *sel
 }
 BUFFER(stop_monitoring, "16BufferConnection14stopMonitoringEv", void, (void *self)) {
     set_monitoring(self, false, "_ZN14libaudioclient16BufferConnection14stopMonitoringEv");
+}
+
+// Reading stops at any key (SpeakableDocument::onKey, while its speaking flag
+// at +0x16c is set). A chord's last key comes up after the chord, so the key
+// that started reading would stop it at once: a release (raw event, state 0)
+// is not a key press, and is taken without stopping while one of the
+// adapter's speech buffers exists (3.1 read-aloud).
+AUDIO_CLIENT(document_key, "_ZN17SpeakableDocument5onKeyERKN4Keys5EventE", bool, (void *document, const void *event)) {
+    const auto bytes = static_cast<const unsigned char *>(event);
+    bool reading;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        reading = !connections.empty();
+    }
+    if (reading && static_cast<const unsigned char *>(document)[0x16c] && bytes[0] == 0 && bytes[4] == 0) return true;
+    using Key = bool (*)(void *, const void *);
+    const auto stock = original<Key>("_ZN17SpeakableDocument5onKeyERKN4Keys5EventE");
+    return stock ? stock(document, event) : false;
 }

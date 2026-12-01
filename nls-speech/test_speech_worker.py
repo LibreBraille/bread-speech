@@ -232,7 +232,7 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
     def reader(self):
         events = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.addCleanup(events.close)
-        events.bind(b'\0nls-speech-%d' % os.getpid())
+        events.bind(str(self.dir / ('client-%d' % os.getpid())))
         events.settimeout(3)
         return events
 
@@ -247,6 +247,14 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
         packet = events.recv(64)
         self.assertEqual(packet[:5], b'NLA1\x11')
         return struct.unpack('<II', packet[12:20]) + (packet[6],)
+
+    def test_a_gone_reader_socket_file_is_removed(self):
+        gone = self.dir / 'client-424242'
+        closed = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        closed.bind(str(gone))
+        closed.close()
+        self.sender.sendto(struct.pack('<4sBBBBIII', b'NLA1', 16, 0, 4, 0, 424242, 7, 1) + b'sentence', str(self.path))
+        self.wait_for(lambda: self.heard() == b'sentence\n' and not gone.exists(), 'The gone app socket stayed')
 
     def test_reading_chunks_play_in_order_and_report_each_end(self):
         events = self.reader()

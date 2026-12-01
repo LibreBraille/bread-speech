@@ -66,6 +66,9 @@ void DBusAudioServerProxy::registerQueueDoneEventCallback(std::function<void(Mes
 }
 struct Capabilities { bool hasTTSAvailable() const; };
 bool Capabilities::hasTTSAvailable() const { return false; }
+namespace Keys { struct Event; }
+struct SpeakableDocument { bool onKey(const Keys::Event &); };
+bool SpeakableDocument::onKey(const Keys::Event &) { note("stock onKey"); return false; }
 struct HWLabel { std::string text; };
 struct Displayer { void playAudioLabel(const HWLabel &, bool); };
 static void put(std::vector<unsigned char> &bytes, const std::string &text) {
@@ -121,6 +124,8 @@ struct PlaybackTag : libaudioclient::GenericTag { int start; explicit PlaybackTa
 struct Capabilities { bool hasTTSAvailable() const; };
 struct HWLabel { std::string text; };
 struct Displayer { void playAudioLabel(const HWLabel &, bool); };
+namespace Keys { struct Event; }
+struct SpeakableDocument { bool onKey(const Keys::Event &); };
 static void put(std::vector<unsigned char> &bytes, const std::string &text) {
     const auto size = static_cast<unsigned>(text.size());
     for (unsigned i = 0; i < 4; ++i) bytes.push_back((size >> (8 * i)) & 0xff);
@@ -160,6 +165,15 @@ int main(int argc, char **argv) {
         proxy.registerQueueDoneEventCallback([&heard](libaudioclient::MessagePriority p) { heard = p; });
         for (int i = 0; i < 200 && heard < 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         std::printf("done %d\n", heard);
+    }
+    if (command == "keys") {
+        auto connection = proxy.createTtsBufferConnection("book-player", "");
+        alignas(8) unsigned char document[0x200] = {};
+        document[0x16c] = 1;                            // reading
+        unsigned char release[16] = {0, 0, 0, 0, 0}, press[16] = {0, 0, 0, 0, 1};
+        auto *speakable = reinterpret_cast<SpeakableDocument *>(document);
+        std::printf("release %d\n", speakable->onKey(*reinterpret_cast<const Keys::Event *>(release)));
+        std::printf("press %d\n", speakable->onKey(*reinterpret_cast<const Keys::Event *>(press)));
     }
     if (command == "read" || command == "read-stop") {
         auto connection = proxy.createTtsBufferConnection("book-player", "");
@@ -272,7 +286,7 @@ class AudioClientTests(unittest.TestCase):
         process = self.start('done')
         kind, _, _, name = self.packet()
         self.assertEqual(kind, 13)
-        self.assertTrue(name.startswith(b'\0nls-speech-'))
+        self.assertEqual(name, str(self.run_dir / ('client-%d' % process.pid)).encode())
         self.worker.sendto(struct.pack('<4sBBBBI', b'NLA1', 15, 0, 3, 0, 0), name)
         output, errors = process.communicate(timeout=5)
         self.assertEqual(output.split('\n')[0], 'done 3', errors)
@@ -304,6 +318,10 @@ class ReadAloudTests(AudioClientTests):
         self.assertEqual(output, 'ended 1 at 30 playing 0\n', errors)
         self.assertEqual(self.stock_calls(), [])
         self.assertEqual(self.packet()[0], 18)
+
+    def test_a_key_release_does_not_stop_reading_but_a_press_does(self):
+        self.assertEqual(self.run_driver('keys'), ['release 1', 'press 0'])
+        self.assertEqual(self.stock_calls(), ['stock onKey'])
 
     def test_stopping_reports_the_sentence_being_said_and_stops_the_connection(self):
         process = self.start('read-stop')
