@@ -217,6 +217,18 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
         self.send('captured again')
         self.wait_for(lambda: self.heard() == b'firmware\ncaptured again\n', 'Speech did not come back on')
 
+    def test_an_interrupting_phrase_keeps_its_queue_busy_until_it_ends(self):
+        events = self.subscribed()
+        events.settimeout(0.3)
+        self.queue('slow')
+        self.wait_for(self.started.exists, 'First phrase did not start')
+        self.queue('wait next', flush=True)
+        with self.assertRaises(socket.timeout):
+            events.recv(64)
+        events.settimeout(2)
+        self.assertEqual(events.recv(64)[:7], b'NLA1\x0f\x00\x03')
+        self.assertEqual(self.heard(), b'wait next\n')
+
     def test_keyboard_echo_off_suppresses_input_kinds_but_keeps_prompts(self):
         self.setting('keyboard_echo', 0)
         for kind in (2, 6, 7):
