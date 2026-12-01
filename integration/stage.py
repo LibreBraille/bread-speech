@@ -42,7 +42,10 @@ LAYOUT = {
         ('opt/lib/nls-audio/alsa.conf', 'audio:alsa.conf', 0o644),
         ('opt/lib/nls-audio/play', 'audio:play', 0o755),
         ('opt/lib/nls-audio/pulse-config', 'audio:pulse-config', 0o755),
-        ('opt/lib/nls-audio/boot-hook', 'audio:boot-hook', 0o755)],
+        ('opt/lib/nls-audio/boot-hook', 'audio:boot-hook', 0o755),
+        ('opt/lib/nls-audio/keymap.awk', 'audio:keymap.awk', 0o644),
+        ('opt/lib/nls-audio/keymaps.sha256', 'audio:keymaps.sha256', 0o644),
+        ('opt/lib/nls-audio/keys/audio.keys', 'audio:keys/audio.keys', 0o644)],
     'nls-speech': [
         ('opt/bin/nls-speech', 'nls-speech/nls-speech', 0o755),
         ('opt/lib/nls-speech/adapter-%s.so' % VERSION, None, 0o755),

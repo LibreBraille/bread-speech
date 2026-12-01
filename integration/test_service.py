@@ -91,8 +91,11 @@ class ServiceTests(unittest.TestCase):
         self.bin = self.root / 'usr/bin'
         self.bin.mkdir(parents=True, exist_ok=True)
         for command, body in {
-            'mount': 'test "$1" = --bind || exit 2; cp "$2" "$3"; echo mounted >> "$NLS_AUDIO_ROOT/mount-log"',
-            'umount': 'cp "$NLS_AUDIO_ROOT/run/nls-audio/stock/S62apps" "$1"',
+            'mount': 'test "$1" = --bind || exit 2; [ -e "$3.orig" ] || cp "$3" "$3.orig"; cp "$2" "$3"; '
+                     'echo "1 1 0:1 / $3 rw" >> "$NLS_AUDIO_ROOT/proc/self/mountinfo"; '
+                     'echo mounted >> "$NLS_AUDIO_ROOT/mount-log"',
+            'umount': 'mv "$1.orig" "$1"; grep -vF " $1 " "$NLS_AUDIO_ROOT/proc/self/mountinfo" > "$1.info"; '
+                      'mv "$1.info" "$NLS_AUDIO_ROOT/proc/self/mountinfo"',
             'amixer': '''case "$*" in
 *'name=Headphone Volume'*) value=$(cat "$NLS_AUDIO_ROOT/current-volume" 2>/dev/null || echo 57,57);;
 *'name=Headphone Switch'*) value=off,off;;
@@ -141,7 +144,12 @@ case "$*" in
         self.run_service('start')
         result = subprocess.run([str(self.apps), 'start'], env=self.env,
                                 capture_output=True, text=True, check=True)
-        self.assertEqual(result.stdout.splitlines(), [str(self.speech_adapter) + ':' + str(self.adapter), '1', 'S62apps'])
+        chain = str(self.speech_adapter) + ':' + str(self.adapter)
+        self.assertEqual(result.stdout.splitlines(), [chain, '1', 'S62apps'])
+        # A restart from a running app inherits the chain: each adapter stays once, others follow.
+        restarted = subprocess.run([str(self.apps), 'restart'], env=dict(self.env, LD_PRELOAD=chain + ':/other.so'),
+                                   capture_output=True, text=True, check=True)
+        self.assertEqual(restarted.stdout.splitlines()[0], chain + ':/other.so')
         self.run_service('start')
         self.assertEqual((self.root / 'mount-log').read_text().splitlines(), ['mounted'])
         self.run_service('stop')
@@ -150,6 +158,43 @@ case "$*" in
         mixer = (self.root / 'mixer-log').read_text()
         self.assertIn('cset name=Headphone Volume 57,57', mixer)
         self.assertIn('cset name=Mixout Left DAC Left Switch off', mixer)
+
+    KEYMAP = ('<keymaps>\n\t<model id="_Default">\n\t\t<context id="baker">\n\t\t</context>\n\t</model>\n'
+              '\t<model id="_NLSBR20">\n\t\t<context id="baker">\n'
+              '\t\t\t<command id="Home" shortcut="Dots1239" label="Space+L" />\n\t\t</context>\n\t</model>\n</keymaps>\n')
+
+    def keymap_fixture(self, command):
+        live = self.root / 'etc/keymapping/keymap_baker.xml'
+        live.parent.mkdir(parents=True, exist_ok=True)
+        live.write_text(self.KEYMAP)
+        (self.lib / 'keymaps.sha256').write_text(
+            '3.0.1 ' + hashlib.sha256(live.read_bytes()).hexdigest() + ' keymap_baker.xml\n')
+        (self.lib / 'keys/speech.keys').write_text('3.0.1\tbaker\tbaker\t0\t' + command + '\n'
+                                                     '3.1.0\tbaker\tbaker\t0\t<command id="Other" shortcut="Dots19" />\n')
+        self.rehash()
+        return live
+
+    def test_keys_are_added_to_the_stock_keymap_until_stop(self):
+        live = self.keymap_fixture('<command id="ToggleTTS" shortcut="Previous+Dots9" label="Previous+Space" />')
+        self.run_service('start')
+        text = live.read_text()
+        self.assertIn('\t\t\t<command id="ToggleTTS" shortcut="Previous+Dots9" label="Previous+Space" />\n\t\t</context>\n\t</model>\n</keymaps>', text)
+        self.assertEqual(text.count('ToggleTTS'), 1)
+        self.assertNotIn('Other', text)
+        self.run_service('stop')
+        self.assertEqual(live.read_text(), self.KEYMAP)
+
+    def test_keys_that_clash_leave_the_keymap_stock(self):
+        live = self.keymap_fixture('<command id="ToggleTTS" shortcut="Dots1239" label="Space+L" />')
+        self.run_service('start')
+        self.assertEqual(live.read_text(), self.KEYMAP)
+        self.assertTrue((self.root / 'run/nls-audio/capture.sock').exists())
+
+    def test_an_unknown_keymap_stays_stock(self):
+        live = self.keymap_fixture('<command id="ToggleTTS" shortcut="Previous+Dots9" />')
+        live.write_text(self.KEYMAP.replace('Home', 'Changed'))
+        self.run_service('start')
+        self.assertNotIn('ToggleTTS', live.read_text())
 
     def speech(self, action):
         return subprocess.run([str(self.root / 'opt/bin/nls-speech'), action], env=self.env,
