@@ -506,7 +506,8 @@ static void pause_or_resume(void *self, bool pause, const char *symbol) {
     {
         std::lock_guard<std::mutex> guard(lock);
         if (Connection *c = ours(self)) {
-            id = c->id; c->playing = !pause && !c->outstanding.empty(); c->draining = false;
+            // Like the stock resume, playing until the buffer runs dry.
+            id = c->id; c->playing = !pause; c->draining = false;
             mirror(self, *c);
         }
     }
