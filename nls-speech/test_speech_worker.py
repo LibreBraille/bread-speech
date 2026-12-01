@@ -122,8 +122,8 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
             time.sleep(0.01)
         self.fail(message)
 
-    def send(self, text, kind=8):
-        packet = struct.pack('<4sBBHI', b'NLA1', kind, 0, 0, os.getpid()) + text.encode()
+    def send(self, text, kind=8, flags=0):
+        packet = struct.pack('<4sBBHI', b'NLA1', kind, flags, 0, os.getpid()) + text.encode()
         self.sender.sendto(packet, str(self.path))
 
     def heard(self):
@@ -298,6 +298,16 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
         self.wait_for(self.started.exists, 'Reading did not start')
         self.stop_queue(4)
         self.assertEqual(self.chunk_event(events), (7, 1, 1))
+
+    def test_a_captured_phrase_without_the_interrupt_flag_waits(self):
+        self.send('wait label')
+        self.wait_for(self.started.exists, 'The label did not start')
+        self.send('content', kind=1, flags=0)
+        self.wait_for(lambda: self.heard() == b'wait label\ncontent\n', 'The queued phrase cut the label off')
+        self.send('slow')
+        self.wait_for(lambda: self.started.read_bytes() == b'slow', 'The slow phrase did not start')
+        self.send('next', kind=1, flags=2)
+        self.wait_for(lambda: self.heard() == b'wait label\ncontent\nnext\n', 'The interrupting phrase waited')
 
     def test_keyboard_echo_off_suppresses_input_kinds_but_keeps_prompts(self):
         self.setting('keyboard_echo', 0)
