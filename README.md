@@ -11,10 +11,10 @@ tree as an argument or as `NLS_AUDIO_SRC` (default: `../nls-audio`).
 | --- | --- | --- |
 | `common/` | `bread-speech-common` | provider helper (`providers.c`), eSpeak provider and registration |
 | `nls-speech/` | `nls-speech` | `nls-speech` service script, `synthesize`, `normalize.c` |
-| `settings/` | `enhanced-speech-settings` | Speech page in Settings (`settings.cpp`), `enhanced-speech-settings` script, firmware pins |
+| `settings/` | `enhanced-speech-settings` | Speech page in Settings (`settings.cpp`), a plugin of the Settings host in `bread-menuext`, and its registration |
 | `native/` | `bread-native-speech` | speech backend for the Braille Reader 2.6.0 audio server (`adapter.c`, `renderer.c`, `registry.cpp`, `metadata.cpp`, service scripts) |
-| `launcher/` | (shared) | `loader.c` and `managed-launcher`, used by `settings/` and `native/` |
-| `include/` | (shared) | `catalog.h`, `bounded-command.h`, `native-protocol.h` |
+| `launcher/` | | `loader.c` and `managed-launcher`, used by `native/` |
+| `include/` | (shared) | `catalog.h`, `bounded-command.h`, `native-protocol.h`, and `bread-settings.h`, a copy of the Settings host interface from bread-sdk |
 | `integration/` | | tests that need files from several packages |
 
 ## Build
@@ -26,7 +26,7 @@ With `arm-linux-gnueabihf-gcc/g++` 14 installed:
 
     sh common/build.sh NLS_AUDIO OUT
     sh nls-speech/build.sh SYSROOT NLS_AUDIO OUT
-    sh settings/build.sh SYSROOT NLS_AUDIO OUT ADAPTER_VERSION
+    sh settings/build.sh SYSROOT NLS_AUDIO OUT
     sh native/build.sh SYSROOT OUT ADAPTER_VERSION
 
 ADAPTER_VERSION (0.6-4) is the version in the adapter file names. The files

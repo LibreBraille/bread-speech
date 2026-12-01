@@ -145,6 +145,10 @@ else: sys.exit(4)
         subprocess.run(['g++', '-std=c++17', str(BASE / 'driver.cpp'),
                         '-L' + str(cls.root), '-Wl,-rpath,' + str(cls.root), '-lBaseApp',
                         '-o', str(cls.root / 'driver')], check=True)
+        # The Settings host stand-in that loads the extension as a plugin.
+        subprocess.run(['g++', '-std=c++17', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
+                        '-I', str(INCLUDE), str(BASE / 'test_host.cpp'), '-ldl',
+                        '-o', str(cls.root / 'host.so')], check=True)
 
     def setUp(self):
         self.values = self.root / 'values.json'
@@ -156,32 +160,26 @@ else: sys.exit(4)
             dict(id='second', label='Second synth', voices=[['default','Default voice'],['other','Other voice']])
         ])))
 
-    def run_ui(self, mode, program='SystemSettings', bad_fingerprint=False, bad_native_library=None,
-               menu_patch=False, unknown_menu_patch=False, **extra):
+    def run_ui(self, mode, host_profile=None, bad_audio_client=False, **extra):
+        """Run the fixture with the Speech plugin loaded by the Settings host stand-in.
+
+        The host checks SystemSettings and the toolkit libraries and passes the
+        firmware profile (bread-settings.h); its own tests cover those pins. The
+        plugin still pins the Braille Reader audio client itself."""
         source = BASE / 'settings.cpp'
-        self.assertTrue(source.exists(), 'Native Speech submenu has not been implemented')
         digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
-        pins = {'EXECUTABLE': '0' * 64 if bad_fingerprint else digest(self.root / 'driver'),
-                'BASEAPP': digest(self.root / 'libBaseApp.so'),
-                'HWCOMMON': digest(self.root / 'libBaseApp.so')}
-        if menu_patch:
-            pins['BASEAPP_MENUS'] = '1' * 64 if unknown_menu_patch else pins['BASEAPP']
-            pins['BASEAPP'] = '0' * 64
-        cmd = ['g++', '-std=c++17', '-shared', '-fPIC', '-fno-rtti', '-O2', '-Wall', '-Wextra', '-Werror']
-        prefix = 'NLS31_SETTINGS' if self.toolkit31 else 'NLS_SETTINGS'
-        cmd += [f'-D{prefix}_{name}_SHA256="{value}"' for name, value in pins.items()]
-        if bad_native_library:
-            cmd += [f'-U{prefix}_{bad_native_library}_SHA256', f'-D{prefix}_{bad_native_library}_SHA256="'+'0'*64+'"']
-        if mode.startswith('native_'):
-            cmd += ['-UNLS_SETTINGS_EXECUTABLE_SHA256', '-DNLS_SETTINGS_EXECUTABLE_SHA256="'+'0'*64+'"']
-            cmd += [f'-DBRAILLE_SETTINGS_{name}_SHA256="{value}"' for name,value in pins.items()]
-            cmd += [f'-DBRAILLE_SETTINGS_AUDIOCLIENT_SHA256="{digest(self.root / "libBaseApp.so")}"']
-            if bad_native_library:
-                cmd += [f'-UBRAILLE_SETTINGS_{bad_native_library}_SHA256',f'-DBRAILLE_SETTINGS_{bad_native_library}_SHA256="'+ '0'*64+'"']
-        cmd += ['-I', str(INCLUDE), f'-DNLS_SETTINGS_CONTROL="{self.cli}"', f'-DNLS_SETTINGS_PROVIDERS="{self.providers}"', str(source), '-ldl',
-                '-o', str(self.root / 'settings.so')]
+        audio = '0' * 64 if bad_audio_client else digest(self.root / 'libBaseApp.so')
+        if host_profile is None:
+            host_profile = 3 if mode.startswith('native_') else 2 if self.toolkit31 else 1
+        cmd = ['g++', '-std=c++17', '-shared', '-fPIC', '-fno-rtti', '-O2', '-Wall', '-Wextra', '-Werror',
+               f'-DBRAILLE_SETTINGS_AUDIOCLIENT_SHA256="{audio}"',
+               '-I', str(INCLUDE), f'-DNLS_SETTINGS_CONTROL="{self.cli}"', f'-DNLS_SETTINGS_PROVIDERS="{self.providers}"',
+               str(source), '-ldl', '-o', str(self.root / 'settings.so')]
         subprocess.run(cmd, check=True)
-        env = dict(os.environ, LD_PRELOAD=str(self.root / 'settings.so'), LD_LIBRARY_PATH=str(self.root),
+        extra['BREAD_SETTINGS_TEST_PROFILE'] = str(host_profile)
+        program = 'SystemSettings'
+        env = dict(os.environ, LD_PRELOAD=str(self.root / 'host.so'), LD_LIBRARY_PATH=str(self.root),
+                   BREAD_SETTINGS_TEST_PLUGIN=str(self.root / 'settings.so'),
                    UI_VALUES=str(self.values), UI_CALLS=str(self.calls), UI_CATALOG=str(self.catalog), **extra)
         start=time.monotonic()
         p = subprocess.run([program, mode], executable=str(self.root / 'driver'), env=env,
@@ -281,11 +279,8 @@ else: sys.exit(4)
     def test_native_empty_default_locale_preserves_preferences_and_uses_matching_voice(self):
         self.assertIn('PASS native_empty_locale',self.run_ui('native_empty_locale'))
 
-    def test_native_profile_requires_program_and_all_fingerprints(self):
-        self.assertIn('PASS native_guard',self.run_ui('native_guard',program='appmenu'))
-        self.assertIn('PASS native_guard',self.run_ui('native_guard',bad_fingerprint=True))
-        for library in ['BASEAPP','HWCOMMON','AUDIOCLIENT']:
-            with self.subTest(library=library):self.assertIn('PASS native_guard',self.run_ui('native_guard',bad_native_library=library))
+    def test_braille_profile_requires_the_audio_client_pin(self):
+        self.assertIn('PASS native_guard', self.run_ui('native_guard', bad_audio_client=True))
 
     def test_native_failures_restore_controls(self):
         for mode,key in [('native_failure','rate'),('native_toggle_failure','TTSStatus'),('native_voice_failure','PrimaryTtsVoice'),('native_toggle_exception','throw'),('native_voice_exception','throw')]:
@@ -312,20 +307,10 @@ else: sys.exit(4)
     def test_clear_and_destruction_release_submenu_and_allow_rebuild(self):
         self.assertIn('PASS lifecycle', self.run_ui('lifecycle'))
 
-    def test_other_program_or_wrong_executable_fingerprint_stays_native(self):
-        self.assertIn('PASS untouched', self.run_ui('untouched', program='appmenu'))
-        self.assertIn('PASS untouched', self.run_ui('untouched', bad_fingerprint=True))
+    def test_firmware_the_host_does_not_pin_stays_native(self):
+        self.assertIn('PASS untouched', self.run_ui('untouched', host_profile=0))
 
-    def test_exact_menu_patch_uses_the_same_native_settings_profile(self):
-        self.run_ui('root', menu_patch=True)
-        self.run_ui('untouched', menu_patch=True, bad_fingerprint=True)
-        self.run_ui('untouched', menu_patch=True, bad_native_library='HWCOMMON')
-        self.run_ui('untouched', menu_patch=True, unknown_menu_patch=True)
 
-    def test_exact_menu_patch_uses_the_same_braille_settings_profile(self):
-        self.run_ui('native_root', menu_patch=True)
-        self.run_ui('native_guard', menu_patch=True, bad_native_library='HWCOMMON')
-        self.run_ui('native_guard', menu_patch=True, unknown_menu_patch=True)
 
     def test_shared_add_returns_shared_reference_and_indexed_add_keeps_native_abi(self):
         self.assertIn('PASS shared', self.run_ui('shared'))
@@ -401,7 +386,6 @@ class HWLabelSettings(unittest.TestCase):
     setUpClass = NativeSettings.__dict__['setUpClass']
     setUp = NativeSettings.setUp
     run_ui = NativeSettings.run_ui
-    test_menu_profile = NativeSettings.test_exact_menu_patch_uses_the_same_native_settings_profile
     test_engine_bulk_readback = NativeSettings.test_engine_bulk_readback_refreshes_inactive_siblings
     test_engine_clear_defaults = NativeSettings.test_engine_text_file_clear_nonempty_defaults
     test_engine_empty_choice = NativeSettings.test_engine_explicit_empty_choice_and_unicode_value
@@ -423,12 +407,7 @@ class HWLabelSettings(unittest.TestCase):
     def test_c2_root_constructor(self):
         self.run_ui('root', UI_CTOR2='1')
 
-    def test_profile_requires_executable_and_both_libraries(self):
-        self.run_ui('untouched', program='appmenu')
-        self.run_ui('untouched', bad_fingerprint=True)
-        for library in ['BASEAPP', 'HWCOMMON']:
-            with self.subTest(library=library):
-                self.run_ui('untouched', bad_native_library=library)
+    test_unpinned = NativeSettings.test_firmware_the_host_does_not_pin_stays_native
 
 
 if __name__ == '__main__':

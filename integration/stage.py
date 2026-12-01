@@ -19,7 +19,7 @@ import feedback
 
 VERSION = '0.6-4'
 PLACEHOLDER = b'host test placeholder\n'
-SCRIPTS = ('audio:nls-audio', 'nls-speech/nls-speech', 'settings/enhanced-speech-settings',
+SCRIPTS = ('audio:nls-audio', 'nls-speech/nls-speech',
            'launcher/managed-launcher')
 
 # (installed path, source or None for a compiled file, mode)
@@ -51,23 +51,13 @@ LAYOUT = {
         ('opt/lib/nls-speech/synthesize', 'nls-speech/synthesize', 0o755),
         ('opt/lib/nls-speech/normalize', None, 0o755)],
     'enhanced-speech-settings': [
-        ('opt/bin/enhanced-speech-settings', 'settings/enhanced-speech-settings', 0o755),
-        ('opt/lib/enhanced-speech-settings/adapter-%s.so' % VERSION, None, 0o755),
+        ('opt/lib/enhanced-speech-settings/enhanced-speech-settings.so', None, 0o755),
+        ('opt/etc/bread-menu/settings.d/enhanced-speech-settings.conf', 'settings/enhanced-speech-settings.conf', 0o644),
         ('opt/share/nls-speech/synthesizers/espeak.conf', 'common/providers/espeak.conf', 0o644),
         ('opt/lib/enhanced-speech-settings/control', None, 0o755),
-        ('opt/lib/enhanced-speech-settings/launcher', None, 0o755),
-        ('opt/lib/enhanced-speech-settings/boot-hook', 'settings/boot-hook', 0o755),
-        ('opt/lib/enhanced-speech-settings/managed-launcher', 'launcher/managed-launcher', 0o644),
         ('opt/lib/enhanced-speech-settings/providers', 'settings/providers-forward', 0o755),
         ('opt/lib/enhanced-speech-settings/espeak-provider', 'settings/espeak-provider-forward', 0o755)],
 }
-for _name, _source in [('firmware-nls', 'firmware'), ('firmware-nls-3.1', 'firmware-3.1'),
-                       ('firmware-braille', 'firmware-braille'),
-                       ('firmware-nls-menus', 'firmware-menus'),
-                       ('firmware-nls-3.1-menus', 'firmware-3.1-menus'),
-                       ('firmware-braille-menus', 'firmware-braille-menus')]:
-    LAYOUT['enhanced-speech-settings'].append(
-        ('opt/lib/enhanced-speech-settings/%s.sha256' % _name, 'settings/%s.sha256' % _source, 0o644))
 
 
 def payload(name):

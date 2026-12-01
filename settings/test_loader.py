@@ -43,7 +43,10 @@ class LoaderTests(unittest.TestCase):
                      self.root/'etc/init.d', self.root/'proc/self', self.root/'mockbin']:
             path.mkdir(parents=True, exist_ok=True)
         self.script = self.root / 'opt/bin/enhanced-speech-settings'
-        self.script.write_text((BASE/'enhanced-speech-settings').read_text().replace('@VERSION@', '0.4-1'))
+        # The shared launcher in its default (SystemSettings) configuration; only
+        # the audioserver configuration ships (native/), the Settings page is a plugin.
+        self.script.write_text('#!/bin/sh\nset -eu\n'
+                               '. "${NLS_AUDIO_ROOT:-}/opt/lib/enhanced-speech-settings/managed-launcher"\n')
         self.script.chmod(0o755)
         self.stock = self.root/'usr/bin/SystemSettings'
         self.stock.write_bytes((self.build/'stock').read_bytes()); self.stock.chmod(0o755)
@@ -54,8 +57,10 @@ class LoaderTests(unittest.TestCase):
         launcher = self.build/'launcher'
         (self.lib/'launcher').write_bytes((launcher if launcher.exists() else self.build/'stock').read_bytes())
         (self.lib/'launcher').chmod(0o755)
-        hook = BASE/'boot-hook'
-        (self.lib/'boot-hook').write_text(hook.read_text() if hook.exists() else '# placeholder\n')
+        (self.lib/'boot-hook').write_text(
+            '#!/bin/sh\nroot=${NLS_AUDIO_ROOT:-}\ncase "${1:-}" in\n    start|stop)\n'
+            '        if [ -x "$root/opt/bin/enhanced-speech-settings" ]; then\n'
+            '            "$root/opt/bin/enhanced-speech-settings" "$1" || :\n        fi;;\nesac\nexit 0\n')
         (self.lib/'boot-hook').chmod(0o755)
         (self.lib/'managed-launcher').write_text((LAUNCHER/'managed-launcher').read_text().replace('@VERSION@', '0.4-1'))
         self.digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()

@@ -1,4 +1,5 @@
-// Native NLS Settings extension. Toolkit layouts are pinned by firmware SHA-256.
+// Native Speech settings: a plugin of the Settings host in bread-menuext
+// (include/bread-settings.h). Toolkit layouts are pinned by firmware SHA-256.
 // This library manages only the objects it creates; firmware objects are not patched.
 #define _GNU_SOURCE 1
 #include <any>
@@ -24,6 +25,7 @@
 #include <unistd.h>
 #include <vector>
 #include "catalog.h"
+#include "bread-settings.h"
 
 #if defined(__arm__) && defined(__GLIBC__)
 extern "C" { __attribute__((visibility("hidden"))) char __libc_single_threaded = 0; }
@@ -44,52 +46,16 @@ __attribute__((noreturn)) void __throw_bad_array_new_length() {
 }
 asm(".hidden _ZSt28__throw_bad_array_new_lengthv");
 #endif
-#ifndef NLS_SETTINGS_EXECUTABLE_SHA256
-#define NLS_SETTINGS_EXECUTABLE_SHA256 "c7301b9d81b2998a09199b25e184c7fb87c009701805e2311634b0c75e2cd675"
-#endif
-#ifndef NLS_SETTINGS_BASEAPP_SHA256
-#define NLS_SETTINGS_BASEAPP_SHA256 "f1737d8912db4367c478fbb0eda4045f41b524323eade9c18f21dc1f83853bc0"
-#endif
-#ifndef NLS_SETTINGS_HWCOMMON_SHA256
-#define NLS_SETTINGS_HWCOMMON_SHA256 "857d8bd56524b69944961d2e1722bc288fd7caf56a3c0b7c7986150dce570a1f"
-#endif
-#ifndef NLS_SETTINGS_BASEAPP_MENUS_SHA256
-#define NLS_SETTINGS_BASEAPP_MENUS_SHA256 "e4ed258f7be7d2753ed50a99827f7042c1f5e8bbcc1566c24a7c153c9fdd7a8e"
-#endif
 #ifndef NLS_SETTINGS_CONTROL
 #define NLS_SETTINGS_CONTROL "/opt/lib/enhanced-speech-settings/control"
 #endif
 #ifndef NLS_SETTINGS_PROVIDERS
 #define NLS_SETTINGS_PROVIDERS "/opt/lib/bread-speech-common/providers"
 #endif
-#ifndef BRAILLE_SETTINGS_EXECUTABLE_SHA256
-#define BRAILLE_SETTINGS_EXECUTABLE_SHA256 "5e438bda7d1cf709e6d74d4a398a9b059bb9312bd5b30c47e82acc4a6cc3a21d"
-#endif
-#ifndef BRAILLE_SETTINGS_BASEAPP_SHA256
-#define BRAILLE_SETTINGS_BASEAPP_SHA256 "6a4549e1891f451394d54c4c10383b311b6e253d77d7074f49e3443510b07f87"
-#endif
-#ifndef BRAILLE_SETTINGS_HWCOMMON_SHA256
-#define BRAILLE_SETTINGS_HWCOMMON_SHA256 "ed2af3491191ae88fe818d0387c5c8f8a8072b7a66d751e971e889b8c83f20f7"
-#endif
-#ifndef BRAILLE_SETTINGS_BASEAPP_MENUS_SHA256
-#define BRAILLE_SETTINGS_BASEAPP_MENUS_SHA256 "f745bbb0760ea39a58e0e33a187be1b7a6a25189d4a402500f3a7834fe30c517"
-#endif
 #ifndef BRAILLE_SETTINGS_AUDIOCLIENT_SHA256
 #define BRAILLE_SETTINGS_AUDIOCLIENT_SHA256 "776ed3bd7d49defdddda3ff834c3496ef77254676617510be4bb11542b318441"
 #endif
 
-#ifndef NLS31_SETTINGS_EXECUTABLE_SHA256
-#define NLS31_SETTINGS_EXECUTABLE_SHA256 "7287b6d576609d171dc0bd334e4df6b49bac9a4c83ac7879db3f8b0937e26a0e"
-#endif
-#ifndef NLS31_SETTINGS_BASEAPP_SHA256
-#define NLS31_SETTINGS_BASEAPP_SHA256 "fd34a7ccc11acac71ecfca48266ca39b1f6a008c7a9c575bd12986c743740e22"
-#endif
-#ifndef NLS31_SETTINGS_HWCOMMON_SHA256
-#define NLS31_SETTINGS_HWCOMMON_SHA256 "367863df1b7c3a241006cbca92e0c2748d766a701891d1d7eb9c23ff2d176efb"
-#endif
-#ifndef NLS31_SETTINGS_BASEAPP_MENUS_SHA256
-#define NLS31_SETTINGS_BASEAPP_MENUS_SHA256 "2bf9889b13c798bdab92a2107a6789d7383eb990a83580820e8d8e7c93b14b2e"
-#endif
 using Shared = std::shared_ptr<void>;
 #include "native-settings.h"
 #include "bounded-command.h"
@@ -97,15 +63,11 @@ using Shared = std::shared_ptr<void>;
 #include "engine_options.h"
 namespace {
 constexpr const char *ctor1 = "_ZN9ContainerC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEP7BaseAppPS_St10shared_ptrI5LabelE";
-constexpr const char *ctor2 = "_ZN9ContainerC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEP7BaseAppPS_St10shared_ptrI5LabelE";
 constexpr const char *label_ctor = "_ZN5LabelC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE";
 constexpr const char *raw_add = "_ZN9Container9addPromptEP6Prompt";
-constexpr const char *shared_add = "_ZN9Container9addPromptESt10shared_ptrI6PromptE";
-constexpr const char *index_add = "_ZN9Container9addPromptESt10shared_ptrI6PromptEi";
 constexpr const char *toggle_ctor = "_ZN17ToggleValuePromptC1ESt10shared_ptrI5LabelEP9ContainerRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESC_bRKSt8functionIFvbEERKSD_IFbbEESC_";
 constexpr const char *choice_ctor = "_ZN19MultipleValuePromptC1ESt10shared_ptrI5LabelEP9ContainerSt8functionIFvSt3anyEE";
 constexpr const char *ctor31_1="_ZN9ContainerC1ERK7HWLabelP7BaseAppPS_S0_";
-constexpr const char *ctor31_2="_ZN9ContainerC2ERK7HWLabelP7BaseAppPS_S0_";
 constexpr const char *toggle31="_ZN17ToggleValuePromptC1ERK7HWLabelP9ContainerS0_S0_bRKSt8functionIFvbEERKS5_IFbbEES0_";
 constexpr const char *choice31="_ZN19MultipleValuePromptC1E7HWLabelP9ContainerSt8functionIFvSt3anyEE";
 using Ctor31=void*(*)(void*,const void*,void*,void*,void*);
@@ -131,8 +93,7 @@ template<class T> T native(const char *name, bool common = false) {
     return result;
 }
 
-// File fingerprints are computed in process; there is no shell or mutable
-// environment opt-in that can make this extension run in another executable.
+// The Braille Reader audio client's fingerprint, computed in process.
 struct Sha256 {
     std::uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
     unsigned char block[64]{}; std::uint64_t bytes{}; unsigned used{};
@@ -171,33 +132,22 @@ bool fingerprint(const char *path,const char *expected) {
     do {n=read(fd,bytes,sizeof bytes);if(n>0)for(ssize_t i=0;i<n;++i)hash.put(bytes[i]);}while(n>0||(n<0&&errno==EINTR));
     close(fd);return n==0&&hash.finish()==expected;
 }
-bool library_fingerprint(const char *symbol,const char *hash,bool common=false) {
-    Dl_info info{};void *address=lookup(symbol,common);
-    return address&&dladdr(address,&info)&&info.dli_fname&&fingerprint(info.dli_fname,hash);
-}
-extern "C" char *program_invocation_short_name;
 enum class Profile {unsupported,nls,nls31,braille};
-Profile profile() {
-    static const Profile checked=[] {
-        const char *name=program_invocation_short_name;
-        if(!name||std::strcmp(name,"SystemSettings"))return Profile::unsupported;
-        if(
-            fingerprint("/proc/self/exe",NLS_SETTINGS_EXECUTABLE_SHA256)&&
-            (library_fingerprint(ctor1,NLS_SETTINGS_BASEAPP_SHA256)||
-             library_fingerprint(ctor1,NLS_SETTINGS_BASEAPP_MENUS_SHA256))&&
-            library_fingerprint(label_ctor,NLS_SETTINGS_HWCOMMON_SHA256,true))return Profile::nls;
-        if(fingerprint("/proc/self/exe",NLS31_SETTINGS_EXECUTABLE_SHA256)&&
-           (library_fingerprint(ctor31_1,NLS31_SETTINGS_BASEAPP_SHA256)||
-            library_fingerprint(ctor31_1,NLS31_SETTINGS_BASEAPP_MENUS_SHA256))&&
-           library_fingerprint(settings_hwlabel::constructor,NLS31_SETTINGS_HWCOMMON_SHA256,true))return Profile::nls31;
+// Set once by bread_settings_init from the host's firmware check. The host does
+// not pin the Braille Reader audio client this extension also drives.
+Profile &current_profile() {static Profile p=Profile::unsupported;return p;}
+Profile profile() {return current_profile();}
+Profile from_host(int host) {
+    switch(host) {
+    case BREAD_SETTINGS_NLS:return Profile::nls;
+    case BREAD_SETTINGS_NLS31:return Profile::nls31;
+    case BREAD_SETTINGS_BRAILLE: {
         Dl_info info{};auto audio=resolve("_ZN14libaudioclient20DBusAudioServerProxy15getAudioControlENS_12AudioControlE",2);
-        if(fingerprint("/proc/self/exe",BRAILLE_SETTINGS_EXECUTABLE_SHA256)&&
-           (library_fingerprint(ctor1,BRAILLE_SETTINGS_BASEAPP_SHA256)||
-            library_fingerprint(ctor1,BRAILLE_SETTINGS_BASEAPP_MENUS_SHA256))&&
-           library_fingerprint(label_ctor,BRAILLE_SETTINGS_HWCOMMON_SHA256,true)&&
-           audio&&dladdr(audio,&info)&&info.dli_fname&&fingerprint(info.dli_fname,BRAILLE_SETTINGS_AUDIOCLIENT_SHA256))return Profile::braille;
-        return Profile::unsupported;
-    }();return checked;
+        return audio&&dladdr(audio,&info)&&info.dli_fname&&fingerprint(info.dli_fname,BRAILLE_SETTINGS_AUDIOCLIENT_SHA256)
+            ?Profile::braille:Profile::unsupported;
+    }
+    default:return Profile::unsupported;
+    }
 }
 
 bool command(const char *verb,const char *key,const char *value,std::string &out) {
@@ -529,10 +479,11 @@ void invalidate(void *p,bool destroyed) noexcept {
     for(auto &row:c->providers)row.prompt=nullptr;
     if(destroyed)context().reset();
 }
-void *construct(const char *name,void *self,const std::string &title,void *app,void *parent,Shared close) {
-    auto result=native<Ctor>(name)(self,title,app,parent,std::move(close));const int saved=errno;
+// ---- bread-settings plugin events (the host in bread-menuext interposes the toolkit)
+void created(void *self,const char *name,void *app,void *parent) {
     try {
         std::lock_guard<std::recursive_mutex> lock(mutex());
+        const std::string title(name?name:"");
         auto supported=profile();
         if(supported!=Profile::unsupported&&!parent&&title=="Setting container"){
             auto c=std::shared_ptr<Context>(new Context);c->root=self;c->app=app;c->profile=supported;
@@ -545,53 +496,29 @@ void *construct(const char *name,void *self,const std::string &title,void *app,v
         }
         auto c=context();if(c&&c->profile==Profile::braille&&c->app==app&&parent==c->root&&title=="Speech setting container")c->original=self;
     }catch(...){}
-    errno=saved;return result;
 }
-void *construct31(const char *symbol,void *self,const void *title,void *app,void *parent,void *close) {
-    auto result=native<Ctor31>(symbol)(self,title,app,parent,close);const int saved=errno;
-    try {
-        std::lock_guard<std::recursive_mutex> lock(mutex());
-        if(profile()==Profile::nls31&&!parent&&
-           native<std::string(*)(const void*)>("_ZNK7HWLabel12getTTSStringB5cxx11Ev",true)(title)=="Setting container") {
-            auto c=std::shared_ptr<Context>(new Context);c->root=self;c->app=app;c->profile=Profile::nls31;context()=std::move(c);
-        }
-    }catch(...){}
-    errno=saved;return result;
+void added(void *page) {
+    std::lock_guard<std::recursive_mutex> lock(mutex());append(page);
 }
+void cleared(void *page) {
+    std::lock_guard<std::recursive_mutex> lock(mutex());invalidate(page,false);
+}
+void destroyed(void *page) {
+    std::lock_guard<std::recursive_mutex> lock(mutex());invalidate(page,true);
+}
+// Braille Reader: its stock Speech page opens this extension's page instead.
+int show(void *app,void *page) {
+    std::lock_guard<std::recursive_mutex> lock(mutex());auto c=context();
+    if(c&&c->profile==Profile::braille&&c->app==app&&c->original&&page==c->original){(void)activate(page);return 1;}
+    return 0;
+}
+const bread_settings_plugin plugin={BREAD_SETTINGS_ABI,sizeof(bread_settings_plugin),created,added,cleared,destroyed,show};
 } // namespace
-extern "C" void *settings_ctor31_1(void*,const void*,void*,void*,void*) asm("_ZN9ContainerC1ERK7HWLabelP7BaseAppPS_S0_");
-extern "C" void *settings_ctor31_1(void *p,const void *n,void *a,void *parent,void *close){return construct31(ctor31_1,p,n,a,parent,close);}
-extern "C" void *settings_ctor31_2(void*,const void*,void*,void*,void*) asm("_ZN9ContainerC2ERK7HWLabelP7BaseAppPS_S0_");
-extern "C" void *settings_ctor31_2(void *p,const void *n,void *a,void *parent,void *close){return construct31(ctor31_2,p,n,a,parent,close);}
 
-extern "C" void *settings_ctor1(void*,const std::string&,void*,void*,Shared) asm("_ZN9ContainerC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEP7BaseAppPS_St10shared_ptrI5LabelE");
-extern "C" void *settings_ctor1(void *p,const std::string &n,void *a,void *parent,Shared close){return construct(ctor1,p,n,a,parent,std::move(close));}
-extern "C" void *settings_ctor2(void*,const std::string&,void*,void*,Shared) asm("_ZN9ContainerC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEP7BaseAppPS_St10shared_ptrI5LabelE");
-extern "C" void *settings_ctor2(void *p,const std::string &n,void *a,void *parent,Shared close){return construct(ctor2,p,n,a,parent,std::move(close));}
-extern "C" void *settings_add_raw(void*,void*) asm("_ZN9Container9addPromptEP6Prompt");
-extern "C" void *settings_add_raw(void *p,void *row){auto result=native<void *(*)(void*,void*)>(raw_add)(p,row);int saved=errno;{std::lock_guard<std::recursive_mutex> lock(mutex());append(p);}errno=saved;return result;}
-extern "C" Shared settings_add_shared(void*,Shared) asm("_ZN9Container9addPromptESt10shared_ptrI6PromptE");
-extern "C" Shared settings_add_shared(void *p,Shared row){auto result=native<Shared(*)(void*,Shared)>(shared_add)(p,std::move(row));int saved=errno;{std::lock_guard<std::recursive_mutex> lock(mutex());append(p);}errno=saved;return result;}
-extern "C" Shared settings_add_index(void*,Shared,int) asm("_ZN9Container9addPromptESt10shared_ptrI6PromptEi");
-extern "C" Shared settings_add_index(void *p,Shared row,int i){auto result=native<Shared(*)(void*,Shared,int)>(index_add)(p,std::move(row),i);int saved=errno;{std::lock_guard<std::recursive_mutex> lock(mutex());append(p);}errno=saved;return result;}
-extern "C" void settings_clear(void*) asm("_ZN9Container5clearEv");
-extern "C" void settings_clear(void *p){std::lock_guard<std::recursive_mutex> lock(mutex());invalidate(p,false);native<void(*)(void*)>("_ZN9Container5clearEv")(p);}
-extern "C" void *settings_dtor1(void*) asm("_ZN9ContainerD1Ev");
-extern "C" void *settings_dtor1(void *p){std::lock_guard<std::recursive_mutex> lock(mutex());invalidate(p,true);return native<void *(*)(void*)>("_ZN9ContainerD1Ev")(p);}
-extern "C" void *settings_dtor2(void*) asm("_ZN9ContainerD2Ev");
-extern "C" void *settings_dtor2(void *p){std::lock_guard<std::recursive_mutex> lock(mutex());invalidate(p,true);return native<void *(*)(void*)>("_ZN9ContainerD2Ev")(p);}
-
-extern "C" void settings_current(void*,void*,bool,bool) asm("_ZN7BaseApp19setCurrentContainerEP9Containerbb");
-extern "C" void settings_current(void *app,void *page,bool refresh,bool focus) {
-    int saved=errno;
-    {std::lock_guard<std::recursive_mutex> lock(mutex());auto c=context();
-     if(c&&c->profile==Profile::braille&&c->app==app&&c->original&&page==c->original){(void)activate(page);errno=saved;return;}}
-    native<void(*)(void*,void*,bool,bool)>("_ZN7BaseApp19setCurrentContainerEP9Containerbb")(app,page,refresh,focus);
-}
-extern "C" void settings_current_shared(void*,Shared,bool) asm("_ZN7BaseApp19setCurrentContainerESt10shared_ptrI9ContainerEb");
-extern "C" void settings_current_shared(void *app,Shared page,bool refresh) {
-    int saved=errno;
-    {std::lock_guard<std::recursive_mutex> lock(mutex());auto c=context();
-     if(c&&c->profile==Profile::braille&&c->app==app&&c->original&&page.get()==c->original){(void)activate(page.get());errno=saved;return;}}
-    native<void(*)(void*,Shared,bool)>("_ZN7BaseApp19setCurrentContainerESt10shared_ptrI9ContainerEb")(app,std::move(page),refresh);
+// Called by the Settings host once its firmware pins pass.
+extern "C" __attribute__((visibility("default")))
+const bread_settings_plugin *bread_settings_init(unsigned abi,int host) {
+    if(abi!=BREAD_SETTINGS_ABI)return nullptr;
+    current_profile()=from_host(host);
+    return profile()!=Profile::unsupported?&plugin:nullptr;
 }
