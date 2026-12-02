@@ -98,6 +98,8 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
                      NLS_AUDIO_AMIXER=str(self.mixer), NLS_AUDIO_INPUT=str(self.input_path),
                      NLS_AUDIO_BOUNDARY_WAV=str(self.boundary),
                      NLS_AUDIO_STEP_WAV=str(self.step),
+                     # 3.1: the firmware owns the volume; the apps report its steps.
+                     NLS_AUDIO_FIRMWARE_VOLUME='1' if self._testMethodName.startswith('test_firmware_volume') else '',
                      NLS_TEST_VOLUME=str(self.volume_log),
                      NLS_TEST_ARGUMENTS=str(self.arguments),
                      NLS_TEST_OUTPUT=str(self.output), NLS_TEST_STARTED=str(self.started)),
@@ -494,6 +496,36 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
         self.key(114, 1)
         self.key(114, 0)
         self.wait_for(lambda: self.started.read_bytes() == b'Volume down', 'Next direction not spoken')
+
+    def test_firmware_volume_steps_are_said_on_any_output(self):
+        self.jack.write_text('0')  # Bluetooth: the app has checked that the output is heard
+        self.send('slow')
+        self.wait_for(self.started.exists, 'Speech did not start')
+        self.send('up', kind=10)
+        expected = self.step.read_bytes() + b'\nVolume up\n'
+        self.wait_for(lambda: self.heard() == expected, 'The firmware step was not said')
+        self.send('down', kind=10)
+        self.wait_for(lambda: self.heard().endswith(b'\nVolume down\n'), 'The step down was not said')
+
+    def test_firmware_volume_ends_beep_and_the_keys_and_mixer_are_left_alone(self):
+        sound = self.boundary.read_bytes() + b'\n'
+        self.send('top', kind=10)
+        self.wait_for(lambda: self.heard() == sound, 'No beep at the top')
+        self.send('bottom', kind=10)
+        self.wait_for(lambda: self.heard() == sound * 2, 'No beep at the bottom')
+        self.key(115, 1)
+        self.key(115, 0)
+        self.setting('volume', 20)
+        self.send('reload-settings', kind=11)
+        self.send('volume', kind=10)
+        time.sleep(0.3)
+        self.assertEqual(self.volumes(), [])
+        self.assertEqual(self.heard(), sound * 2)
+
+    def test_volume_steps_from_apps_are_ignored_where_the_worker_owns_the_volume(self):
+        self.send('up', kind=10)
+        time.sleep(0.2)
+        self.assertEqual(self.heard(), b'')
 
     def test_rate_command_changes_synthesis_speed_and_announces(self):
         self.send('rate-up', kind=9)
