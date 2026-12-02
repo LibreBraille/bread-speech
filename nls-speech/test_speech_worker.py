@@ -90,7 +90,7 @@ import os,sys
 with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
 ''')
         self.mixer.chmod(0o755)
-        self.server = subprocess.Popen(
+        self.launch = lambda: subprocess.Popen(
             [str(self.dir / 'worker'), '--speak', str(self.path)], cwd=self.dir,
             env=dict(self.settings_env, **jack_env, NLS_AUDIO_CONTROL=str(self.control), NLS_AUDIO_SYNTHESIZER=str(self.backend),
                      NLS_SPEECH_ESPEAK=str(self.engine), NLS_SPEECH_RUN=str(self.dir / 'rate-state'), NLS_AUDIO_APLAY=str(self.player),
@@ -104,6 +104,7 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
                      NLS_TEST_ARGUMENTS=str(self.arguments),
                      NLS_TEST_OUTPUT=str(self.output), NLS_TEST_STARTED=str(self.started)),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.server = self.launch()
         self.addCleanup(self.stop)
         self.wait_for(lambda: self.path.exists(), 'Speech socket was not created')
         self.sender = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -257,6 +258,18 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
         closed.close()
         self.sender.sendto(struct.pack('<4sBBBBIII', b'NLA1', 16, 0, 4, 0, 424242, 7, 1) + b'sentence', str(self.path))
         self.wait_for(lambda: self.heard() == b'sentence\n' and not gone.exists(), 'The gone app socket stayed')
+
+    def test_a_restarted_worker_keeps_live_apps_and_clears_gone_ones(self):
+        events = self.reader()
+        gone = self.dir / 'client-424243'
+        closed = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        closed.bind(str(gone))
+        closed.close()
+        self.stop()
+        self.server = self.launch()
+        self.wait_for(lambda: self.path.exists() and not gone.exists(), 'The gone app socket stayed')
+        self.queue('again')
+        self.assertEqual(events.recv(64)[:7], b'NLA1\x0f\x00\x03')
 
     def test_reading_chunks_play_in_order_and_report_each_end(self):
         events = self.reader()
