@@ -440,6 +440,12 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
         self.send('a', kind=2)
         self.wait_for(lambda: self.heard() == b'a\na\n', 'Repeated character missing')
 
+    def test_repeated_moves_are_not_suppressed(self):
+        self.send('l', kind=3)
+        self.wait_for(lambda: self.heard() == b'l\n', 'First move missing')
+        self.send('l', kind=3)
+        self.wait_for(lambda: self.heard() == b'l\nl\n', 'Repeated move missing')
+
     def test_stop_removes_socket_and_stops_speech(self):
         self.send('slow')
         self.wait_for(self.started.exists, 'First phrase did not start')
