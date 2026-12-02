@@ -347,6 +347,24 @@ esac
         self.assertEqual(pulse.stat().st_ino, original_inode)
         self.assertEqual(self.apps.read_bytes(), self.original)
 
+    def worker_environment(self):
+        pid = int((self.root / 'run/nls-audio/worker.pid').read_text())
+        return dict(x.split('=', 1) for x in Path('/proc/%d/environ' % pid).read_bytes().decode().split('\0') if '=' in x)
+
+    def test_31_leaves_the_volume_to_the_firmware_audio_server(self):
+        self.prepare_pulse_start()
+        (self.root / 'current-volume').write_text('0,0')
+        self.run_service('start')
+        mixer = (self.root / 'mixer-log').read_text()
+        self.assertNotIn('cset name=Headphone Volume', mixer)
+        self.assertIn('cset name=Headphone Switch on,on', mixer)
+        self.assertEqual(self.worker_environment().get('NLS_AUDIO_FIRMWARE_VOLUME'), '1')
+
+    def test_301_worker_keeps_the_volume(self):
+        self.run_service('start')
+        self.assertIn('cset name=Headphone Volume 32,32', (self.root / 'mixer-log').read_text())
+        self.assertEqual(self.worker_environment().get('NLS_AUDIO_FIRMWARE_VOLUME'), '0')
+
     def test_31_worker_start_failure_rolls_back_pulse_binding(self):
         self.prepare_pulse_start()
         worker = self.lib / 'worker'
