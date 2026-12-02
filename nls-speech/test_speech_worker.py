@@ -309,6 +309,15 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
         self.send('next', kind=1, flags=2)
         self.wait_for(lambda: self.heard() == b'wait label\ncontent\nnext\n', 'The interrupting phrase waited')
 
+    def test_a_line_captured_as_refresh_and_navigation_is_said_once(self):
+        self.send('wait paragraph', kind=8)
+        self.wait_for(self.started.exists, 'The line did not start')
+        self.send('wait paragraph', kind=3)
+        self.wait_for(lambda: self.heard() == b'wait paragraph\n', 'The line was not said')
+        time.sleep(0.3)
+        self.assertEqual(self.heard(), b'wait paragraph\n')
+        self.assertFalse(Path(str(self.started) + '.cancelled').exists(), 'The line was cut off and said again')
+
     def test_keyboard_echo_off_suppresses_input_kinds_but_keeps_prompts(self):
         self.setting('keyboard_echo', 0)
         for kind in (2, 6, 7):
