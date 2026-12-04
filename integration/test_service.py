@@ -332,6 +332,47 @@ case "$1" in
 esac
 ''')
 
+    def profile(self, voice, language):
+        config = self.root / 'mnt/profile/userprofile/globalConfig.xml'
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('<?xml version="1.0" encoding="utf-8"?>\n<GlobalConfiguration>\n'
+                          '\t<Setting name="MenuSpeak">0</Setting>\n\t%s\n'
+                          '\t<Setting name="PrimaryTtsVoice">Sharona</Setting>\n'
+                          '\t<Setting name="SystemLanguage">%s</Setting>\n</GlobalConfiguration>\n' % (voice, language))
+        return config
+
+    def prepare_speech(self):
+        return subprocess.run([str(self.root / 'opt/bin/nls-speech'), 'prepare'],
+                              env=self.env, capture_output=True, text=True, timeout=6, check=True)
+
+    def test_31_start_gives_the_menu_voice_the_system_language(self):
+        self.prepare_pulse_start()
+        config = self.profile('<Setting name="PrimaryTtsLocale"/>', 'fr_CA')
+        expected = config.read_text().replace('<Setting name="PrimaryTtsLocale"/>',
+                                              '<Setting name="PrimaryTtsLocale">fr_CA</Setting>')
+        self.run_service('start')
+        self.assertEqual(config.read_text(), expected)
+        self.assertEqual(sorted(x.name for x in config.parent.iterdir()), ['globalConfig.xml'])
+
+    def test_31_a_menu_voice_in_another_language_follows_the_system(self):
+        self.prepare_pulse_start()
+        config = self.profile('<Setting name="PrimaryTtsLocale">de_DE</Setting>', 'en_US')
+        self.prepare_speech()
+        self.assertIn('\t<Setting name="PrimaryTtsLocale">en_US</Setting>\n', config.read_text())
+
+    def test_31_a_menu_voice_in_the_system_language_stays(self):
+        self.prepare_pulse_start()
+        config = self.profile('<Setting name="PrimaryTtsLocale">en_GB</Setting>', 'en_US')
+        before = config.read_bytes(), config.stat().st_ino
+        self.prepare_speech()
+        self.assertEqual((config.read_bytes(), config.stat().st_ino), before)
+
+    def test_301_leaves_the_profile_alone(self):
+        config = self.profile('<Setting name="PrimaryTtsLocale"/>', 'en_US')
+        before = config.read_bytes()
+        self.prepare_speech()
+        self.assertEqual(config.read_bytes(), before)
+
     def test_31_start_binds_pulse_before_apps_and_stop_restores_stock(self):
         self.prepare_pulse_start()
         pulse = self.root / 'etc/pulse/default.pa'

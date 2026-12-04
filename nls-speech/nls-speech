@@ -20,6 +20,36 @@ check() {
     # Audio manages the mounted launcher and validates its saved pristine copy.
     "$audio" check >&2
 }
+# 3.1's Settings turns menu speech on only when the menu voice's locale starts
+# like the system language. Its voices are Acapela's, which the eReader never
+# has, so the locale stays empty and menu speech, once off, cannot come back.
+# Our speech follows the system language: give the menu voice that locale.
+# Run before the apps start (they keep the profile in memory).
+menu_voice_language() {
+    config=$root/mnt/profile/userprofile/globalConfig.xml
+    [ -f "$config" ] && [ ! -L "$config" ] || return 0
+    new=$config.nls-speech
+    cp -p "$config" "$new" || return 1
+    if ! awk '
+        function value(line, name) {
+            if (!match(line, "<Setting name=\"" name "\"(/>|>[^<]*</Setting>)")) return ""
+            line = substr(line, RSTART, RLENGTH)
+            sub(/^<Setting name="[^"]*">?/, "", line); sub(/<\/Setting>$|\/>$/, "", line)
+            return line
+        }
+        NR == FNR { if (index($0, "\"SystemLanguage\"")) language = value($0, "SystemLanguage"); next }
+        index($0, "\"PrimaryTtsLocale\"") && language ~ /^[a-z][a-z]/ &&
+        substr(value($0, "PrimaryTtsLocale"), 1, 2) != substr(language, 1, 2) {
+            sub(/<Setting name="PrimaryTtsLocale"(\/>|>[^<]*<\/Setting>)/,
+                "<Setting name=\"PrimaryTtsLocale\">" language "</Setting>"); changed = 1
+        }
+        { print }
+        END { exit !changed }
+    ' "$config" "$config" > "$new"; then
+        rm -f "$new"; return 0
+    fi
+    mv -f "$new" "$config"
+}
 case "${1:-status}" in
     check) check;;
     configure)
@@ -45,6 +75,7 @@ case "${1:-status}" in
         check
         printf '%s\n' "$lib/adapter-@VERSION@.so";;
     refresh) exit 0;;
+    prepare) [ "$profile" != NLS_eReader:3.1.0_build4432 ] || menu_voice_language;;
     start) check;;
     stop) :;;
     enable)
@@ -64,5 +95,5 @@ case "${1:-status}" in
         exec "$control" "$@";;
     status)
         if [ "$("$control" get enabled)" = 1 ]; then echo 'Speech enabled'; else echo 'Speech disabled'; fi;;
-    *) echo 'Usage: nls-speech {enable|disable|status|check|preload|settings get KEY|settings set KEY VALUE}' >&2; exit 2;;
+    *) echo 'Usage: nls-speech {enable|disable|status|check|preload|prepare|settings get KEY|settings set KEY VALUE}' >&2; exit 2;;
 esac
