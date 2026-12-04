@@ -60,6 +60,7 @@ text=sys.stdin.buffer.read()
 Path(os.environ['NLS_TEST_STARTED']).write_bytes(text)
 Path(os.environ['NLS_TEST_ARGUMENTS']).write_text(' '.join(sys.argv[1:]))
 if text == b'slow': time.sleep(10)
+if text.startswith(b'wait'): time.sleep(0.4)
 sys.stdout.buffer.write(text)
 ''')
         self.player.write_text('''#!/usr/bin/python3
@@ -89,7 +90,7 @@ import os,sys
 with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
 ''')
         self.mixer.chmod(0o755)
-        self.server = subprocess.Popen(
+        self.launch = lambda: subprocess.Popen(
             [str(self.dir / 'worker'), '--speak', str(self.path)], cwd=self.dir,
             env=dict(self.settings_env, **jack_env, NLS_AUDIO_CONTROL=str(self.control), NLS_AUDIO_SYNTHESIZER=str(self.backend),
                      NLS_SPEECH_ESPEAK=str(self.engine), NLS_SPEECH_RUN=str(self.dir / 'rate-state'), NLS_AUDIO_APLAY=str(self.player),
@@ -97,10 +98,13 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
                      NLS_AUDIO_AMIXER=str(self.mixer), NLS_AUDIO_INPUT=str(self.input_path),
                      NLS_AUDIO_BOUNDARY_WAV=str(self.boundary),
                      NLS_AUDIO_STEP_WAV=str(self.step),
+                     # 3.1: the firmware owns the volume; the apps report its steps.
+                     NLS_AUDIO_FIRMWARE_VOLUME='1' if self._testMethodName.startswith('test_firmware_volume') else '',
                      NLS_TEST_VOLUME=str(self.volume_log),
                      NLS_TEST_ARGUMENTS=str(self.arguments),
                      NLS_TEST_OUTPUT=str(self.output), NLS_TEST_STARTED=str(self.started)),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.server = self.launch()
         self.addCleanup(self.stop)
         self.wait_for(lambda: self.path.exists(), 'Speech socket was not created')
         self.sender = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -121,8 +125,8 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
             time.sleep(0.01)
         self.fail(message)
 
-    def send(self, text, kind=8):
-        packet = struct.pack('<4sBBHI', b'NLA1', kind, 0, 0, os.getpid()) + text.encode()
+    def send(self, text, kind=8, flags=0):
+        packet = struct.pack('<4sBBHI', b'NLA1', kind, flags, 0, os.getpid()) + text.encode()
         self.sender.sendto(packet, str(self.path))
 
     def heard(self):
@@ -136,6 +140,198 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
 
     def setting(self, key, value):
         subprocess.run([str(self.control), 'set', key, str(value)], env=self.settings_env, check=True)
+
+    def queue(self, text, priority=3, flush=False):
+        packet = struct.pack('<4sBBBBI', b'NLA1', 12, 2 if flush else 0, priority, 0, os.getpid()) + text.encode()
+        self.sender.sendto(packet, str(self.path))
+
+    def stop_queue(self, priority):
+        self.sender.sendto(struct.pack('<4sBBBBI', b'NLA1', 14, 0, priority, 0, os.getpid()), str(self.path))
+
+    def subscribed(self):
+        events = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(events.close)
+        name = b'\0nls-speech-test-%d' % os.getpid()
+        events.bind(name)
+        events.settimeout(2)
+        self.sender.sendto(struct.pack('<4sBBBBI', b'NLA1', 13, 0, 0, 0, os.getpid()) + name, str(self.path))
+        time.sleep(0.05)
+        return events
+
+    def busy(self):
+        return (self.dir / 'queues').read_text()
+
+    def test_queued_phrases_play_in_order(self):
+        self.queue('wait one')
+        self.queue('two')
+        self.queue('three')
+        self.wait_for(lambda: self.heard() == b'wait one\ntwo\nthree\n', 'Queued phrases were not said in order')
+
+    def test_interrupting_phrase_clears_its_queue(self):
+        self.queue('slow')
+        self.wait_for(self.started.exists, 'First phrase did not start')
+        self.queue('dropped')
+        self.queue('next', flush=True)
+        self.wait_for(lambda: self.heard() == b'next\n', 'Interrupting phrase was delayed')
+        time.sleep(0.2)
+        self.assertEqual(self.heard(), b'next\n')
+
+    def test_more_important_speech_cuts_in_and_the_phrase_is_said_again(self):
+        self.queue('wait reading', priority=4)
+        self.wait_for(self.started.exists, 'Reading did not start')
+        self.queue('notification', priority=1)
+        self.wait_for(lambda: self.heard() == b'notification\nwait reading\n', 'Reading did not resume after the notification')
+
+    def test_less_important_speech_waits(self):
+        self.queue('wait urgent', priority=1)
+        self.queue('later', priority=3)
+        self.wait_for(lambda: self.heard() == b'wait urgent\nlater\n', 'Less important speech did not wait')
+
+    def test_drained_queue_is_reported_and_state_is_published(self):
+        events = self.subscribed()
+        self.assertEqual(self.busy(), '00000')
+        self.queue('wait one', priority=2)
+        self.wait_for(lambda: self.busy() == '00100', 'Busy queue was not published')
+        packet = events.recv(64)
+        self.assertEqual(packet[:7], b'NLA1\x0f\x00\x02')
+        self.assertEqual(self.heard(), b'wait one\n')
+        self.assertEqual(self.busy(), '00000')
+
+    def test_stopping_a_queue_stops_its_speech_and_reports_it(self):
+        events = self.subscribed()
+        self.queue('slow')
+        self.wait_for(self.started.exists, 'Phrase did not start')
+        self.queue('after')
+        self.stop_queue(3)
+        self.assertEqual(events.recv(64)[:7], b'NLA1\x0f\x00\x03')
+        self.wait_for(lambda: self.busy() == '00000', 'Stopped queue stayed busy')
+        time.sleep(0.2)
+        self.assertEqual(self.heard(), b'')
+
+    def test_speech_toggle_silences_captured_speech_but_not_the_firmware_own(self):
+        config = self.dir / 'mnt/profile/userprofile/globalConfig.xml'
+        config.parent.mkdir(parents=True)
+        config.write_text('<BrailleReaderProfile>\n\t<Setting name="TTSStatus">false</Setting>\n</BrailleReaderProfile>\n')
+        self.send('captured')
+        self.queue('firmware')
+        self.wait_for(lambda: self.heard() == b'firmware\n', 'The firmware phrase was not said')
+        config.write_text('<BrailleReaderProfile>\n\t<Setting name="TTSStatus">true</Setting>\n</BrailleReaderProfile>\n')
+        os.utime(config, ns=(time.time_ns() + 10**9, time.time_ns() + 10**9))
+        self.send('captured again')
+        self.wait_for(lambda: self.heard() == b'firmware\ncaptured again\n', 'Speech did not come back on')
+
+    def test_an_interrupting_phrase_keeps_its_queue_busy_until_it_ends(self):
+        events = self.subscribed()
+        events.settimeout(0.3)
+        self.queue('slow')
+        self.wait_for(self.started.exists, 'First phrase did not start')
+        self.queue('wait next', flush=True)
+        with self.assertRaises(socket.timeout):
+            events.recv(64)
+        events.settimeout(2)
+        self.assertEqual(events.recv(64)[:7], b'NLA1\x0f\x00\x03')
+        self.assertEqual(self.heard(), b'wait next\n')
+
+    def reader(self):
+        events = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(events.close)
+        events.bind(str(self.dir / ('client-%d' % os.getpid())))
+        events.settimeout(3)
+        return events
+
+    def chunk(self, connection, sequence, text):
+        self.sender.sendto(struct.pack('<4sBBBBIII', b'NLA1', 16, 0, 4, 0, os.getpid(), connection, sequence)
+                           + text.encode(), str(self.path))
+
+    def connection_command(self, kind, connection, flags=0):
+        self.sender.sendto(struct.pack('<4sBBBBII', b'NLA1', kind, flags, 0, 0, os.getpid(), connection), str(self.path))
+
+    def chunk_event(self, events):
+        packet = events.recv(64)
+        self.assertEqual(packet[:5], b'NLA1\x11')
+        return struct.unpack('<II', packet[12:20]) + (packet[6],)
+
+    def test_a_gone_reader_socket_file_is_removed(self):
+        gone = self.dir / 'client-424242'
+        closed = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        closed.bind(str(gone))
+        closed.close()
+        self.sender.sendto(struct.pack('<4sBBBBIII', b'NLA1', 16, 0, 4, 0, 424242, 7, 1) + b'sentence', str(self.path))
+        self.wait_for(lambda: self.heard() == b'sentence\n' and not gone.exists(), 'The gone app socket stayed')
+
+    def test_a_restarted_worker_keeps_live_apps_and_clears_gone_ones(self):
+        events = self.reader()
+        gone = self.dir / 'client-424243'
+        closed = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        closed.bind(str(gone))
+        closed.close()
+        self.stop()
+        self.server = self.launch()
+        self.wait_for(lambda: self.path.exists() and not gone.exists(), 'The gone app socket stayed')
+        self.queue('again')
+        self.assertEqual(events.recv(64)[:7], b'NLA1\x0f\x00\x03')
+
+    def test_reading_chunks_play_in_order_and_report_each_end(self):
+        events = self.reader()
+        for sequence, text in enumerate(['wait one', 'two', 'three'], 1):
+            self.chunk(7, sequence, text)
+        self.assertEqual([self.chunk_event(events) for _ in range(3)], [(7, 1, 0), (7, 2, 0), (7, 3, 0)])
+        self.assertEqual(self.heard(), b'wait one\ntwo\nthree\n')
+
+    def test_interface_speech_cuts_into_reading_and_the_sentence_is_said_again(self):
+        events = self.reader()
+        self.chunk(7, 1, 'wait sentence')
+        self.wait_for(self.started.exists, 'Reading did not start')
+        self.queue('menu item')
+        self.assertEqual(self.chunk_event(events), (7, 1, 0))
+        self.assertEqual(self.heard(), b'menu item\nwait sentence\n')
+
+    def test_stopping_a_connection_drops_its_chunks(self):
+        events = self.reader()
+        self.chunk(7, 1, 'slow')
+        self.chunk(7, 2, 'later')
+        self.chunk(8, 1, 'other book')
+        self.wait_for(self.started.exists, 'Reading did not start')
+        self.connection_command(18, 7)
+        self.assertEqual(sorted(self.chunk_event(events) for _ in range(3)), [(7, 1, 1), (7, 2, 1), (8, 1, 0)])
+        self.assertEqual(self.heard(), b'other book\n')
+
+    def test_a_paused_connection_waits_and_says_its_sentence_again_on_resume(self):
+        events = self.reader()
+        self.chunk(7, 1, 'wait sentence')
+        self.wait_for(self.started.exists, 'Reading did not start')
+        self.connection_command(19, 7, flags=1)
+        time.sleep(0.6)
+        self.assertEqual(self.heard(), b'')
+        self.connection_command(19, 7, flags=0)
+        self.assertEqual(self.chunk_event(events), (7, 1, 0))
+        self.assertEqual(self.heard(), b'wait sentence\n')
+
+    def test_stopping_the_reading_queue_reports_its_chunks_dropped(self):
+        events = self.reader()
+        self.chunk(7, 1, 'slow')
+        self.wait_for(self.started.exists, 'Reading did not start')
+        self.stop_queue(4)
+        self.assertEqual(self.chunk_event(events), (7, 1, 1))
+
+    def test_a_captured_phrase_without_the_interrupt_flag_waits(self):
+        self.send('wait label')
+        self.wait_for(self.started.exists, 'The label did not start')
+        self.send('content', kind=1, flags=0)
+        self.wait_for(lambda: self.heard() == b'wait label\ncontent\n', 'The queued phrase cut the label off')
+        self.send('slow')
+        self.wait_for(lambda: self.started.read_bytes() == b'slow', 'The slow phrase did not start')
+        self.send('next', kind=1, flags=2)
+        self.wait_for(lambda: self.heard() == b'wait label\ncontent\nnext\n', 'The interrupting phrase waited')
+
+    def test_a_line_captured_as_refresh_and_navigation_is_said_once(self):
+        self.send('wait paragraph', kind=8)
+        self.wait_for(self.started.exists, 'The line did not start')
+        self.send('wait paragraph', kind=3)
+        self.wait_for(lambda: self.heard() == b'wait paragraph\n', 'The line was not said')
+        time.sleep(0.3)
+        self.assertEqual(self.heard(), b'wait paragraph\n')
+        self.assertFalse(Path(str(self.started) + '.cancelled').exists(), 'The line was cut off and said again')
 
     def test_keyboard_echo_off_suppresses_input_kinds_but_keeps_prompts(self):
         self.setting('keyboard_echo', 0)
@@ -259,6 +455,12 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
         self.send('a', kind=2)
         self.wait_for(lambda: self.heard() == b'a\na\n', 'Repeated character missing')
 
+    def test_repeated_moves_are_not_suppressed(self):
+        self.send('l', kind=3)
+        self.wait_for(lambda: self.heard() == b'l\n', 'First move missing')
+        self.send('l', kind=3)
+        self.wait_for(lambda: self.heard() == b'l\nl\n', 'Repeated move missing')
+
     def test_stop_removes_socket_and_stops_speech(self):
         self.send('slow')
         self.wait_for(self.started.exists, 'First phrase did not start')
@@ -307,6 +509,36 @@ with open(os.environ['NLS_TEST_VOLUME'],'a') as f: f.write(sys.argv[-2]+'\\n')
         self.key(114, 1)
         self.key(114, 0)
         self.wait_for(lambda: self.started.read_bytes() == b'Volume down', 'Next direction not spoken')
+
+    def test_firmware_volume_steps_are_said_on_any_output(self):
+        self.jack.write_text('0')  # Bluetooth: the app has checked that the output is heard
+        self.send('slow')
+        self.wait_for(self.started.exists, 'Speech did not start')
+        self.send('up', kind=10)
+        expected = self.step.read_bytes() + b'\nVolume up\n'
+        self.wait_for(lambda: self.heard() == expected, 'The firmware step was not said')
+        self.send('down', kind=10)
+        self.wait_for(lambda: self.heard().endswith(b'\nVolume down\n'), 'The step down was not said')
+
+    def test_firmware_volume_ends_beep_and_the_keys_and_mixer_are_left_alone(self):
+        sound = self.boundary.read_bytes() + b'\n'
+        self.send('top', kind=10)
+        self.wait_for(lambda: self.heard() == sound, 'No beep at the top')
+        self.send('bottom', kind=10)
+        self.wait_for(lambda: self.heard() == sound * 2, 'No beep at the bottom')
+        self.key(115, 1)
+        self.key(115, 0)
+        self.setting('volume', 20)
+        self.send('reload-settings', kind=11)
+        self.send('volume', kind=10)
+        time.sleep(0.3)
+        self.assertEqual(self.volumes(), [])
+        self.assertEqual(self.heard(), sound * 2)
+
+    def test_volume_steps_from_apps_are_ignored_where_the_worker_owns_the_volume(self):
+        self.send('up', kind=10)
+        time.sleep(0.2)
+        self.assertEqual(self.heard(), b'')
 
     def test_rate_command_changes_synthesis_speed_and_announces(self):
         self.send('rate-up', kind=9)

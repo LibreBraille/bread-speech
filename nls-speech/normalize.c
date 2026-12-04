@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <sys/wait.h>
+#include "tags.h"
 
 static int command(const char *method, const char *id, const char *input, char *out, size_t cap) {
     int pipefd[2]; if (pipe(pipefd)) return 0;
@@ -91,9 +92,45 @@ static int translated(const char *text,char *out,size_t cap) {
     return 0;
 }
 
+/* The firmware's \\pau=N\\ and \\rms=1\\ tags become text every provider reads
+ * the same way: a short pause a space, a longer one a comma or full stop (none
+ * at the end), and spelled text separate letters. One render per phrase keeps
+ * speech prompt. */
+static void last_char(char *previous,char c){if(c!=' ')*previous=c;}
+static int speakable(const char *text,size_t length) {
+    int spelling=0;char previous=0;
+    for(size_t at=0;at<length;) {
+        size_t size;unsigned value;
+        int tag=text[at]=='\\'?bread_tag(text+at,length-at,&size,&value):BREAD_TAG_NONE;
+        if(tag==BREAD_TAG_SPELL){spelling=(int)value;at+=size;if(!spelling)putchar(' ');continue;}
+        if(tag==BREAD_TAG_PAUSE) {
+            at+=size;
+            size_t rest=at;
+            while(rest<length){size_t s;unsigned v;
+                if(text[rest]==' '||text[rest]=='\t'||text[rest]=='\n'||text[rest]=='\r'){++rest;continue;}
+                if(text[rest]=='\\'&&bread_tag(text+rest,length-rest,&s,&v)==BREAD_TAG_PAUSE){rest+=s;continue;}
+                break;}
+            if(rest==length)break;
+            int punctuated=previous&&strchr(".,;:!?",previous);
+            if(value>=500&&!punctuated){fputs(". ",stdout);previous='.';}
+            else if(value>=200&&!punctuated){fputs(", ",stdout);previous=',';}
+            else putchar(' ');
+            continue;
+        }
+        unsigned char c=(unsigned char)text[at];
+        size_t width=c<0x80?1:c>=0xc2&&c<=0xdf?2:c>=0xe0&&c<=0xef?3:c>=0xf0&&c<=0xf4?4:1;
+        if(width>length-at)width=length-at;
+        if(spelling&&(c==' '||c=='\t'||c=='\n'||c=='\r')){++at;continue;}
+        fwrite(text+at,1,width,stdout);last_char(&previous,(char)c);at+=width;
+        if(spelling)putchar(' ');
+    }
+    return ferror(stdout)?1:0;
+}
+
 int main(void) {
-    unsigned char input[4097];size_t n=fread(input,1,sizeof input,stdin);
+    static unsigned char input[65537];size_t n=fread(input,1,sizeof input-1,stdin);
     if(n!=3||input[0]!=0xe2||input[1]<0xa0||input[1]>0xa3||(input[2]&0xc0)!=0x80) {
+        if(n<sizeof input-1)return speakable((const char *)input,n);
         fwrite(input,1,n,stdout);
         while((n=fread(input,1,sizeof input,stdin)))fwrite(input,1,n,stdout);
         return ferror(stdout)?1:0;

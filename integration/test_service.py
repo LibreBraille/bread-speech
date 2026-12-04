@@ -61,7 +61,7 @@ class ServiceTests(unittest.TestCase):
         subprocess.run(['gcc', '-O2', str(AUDIO / 'listen.c'), '-o', str(self.lib / 'worker')], check=True)
         subprocess.run(['gcc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(AUDIO / 'control.c'),
                         '-o', str(self.lib / 'control')], check=True)
-        subprocess.run(['gcc', '-O2', str(BASE / 'nls-speech/normalize.c'), '-o', str(self.root / 'opt/lib/nls-speech/normalize')], check=True)
+        subprocess.run(['gcc', '-O2', '-I' + str(BASE / 'include'), str(BASE / 'nls-speech/normalize.c'), '-o', str(self.root / 'opt/lib/nls-speech/normalize')], check=True)
         subprocess.run(['g++', '-shared', '-fPIC', str(AUDIO / 'capture.cpp'), '-ldl',
                         '-DNLS_AUDIO_ONLY', '-o', str(self.adapter)], check=True)
         self.apps = self.root / 'etc/init.d/S62apps'
@@ -91,8 +91,11 @@ class ServiceTests(unittest.TestCase):
         self.bin = self.root / 'usr/bin'
         self.bin.mkdir(parents=True, exist_ok=True)
         for command, body in {
-            'mount': 'test "$1" = --bind || exit 2; cp "$2" "$3"; echo mounted >> "$NLS_AUDIO_ROOT/mount-log"',
-            'umount': 'cp "$NLS_AUDIO_ROOT/run/nls-audio/stock/S62apps" "$1"',
+            'mount': 'test "$1" = --bind || exit 2; [ -e "$3.orig" ] || cp "$3" "$3.orig"; cp "$2" "$3"; '
+                     'echo "1 1 0:1 / $3 rw" >> "$NLS_AUDIO_ROOT/proc/self/mountinfo"; '
+                     'echo mounted >> "$NLS_AUDIO_ROOT/mount-log"',
+            'umount': 'mv "$1.orig" "$1"; grep -vF " $1 " "$NLS_AUDIO_ROOT/proc/self/mountinfo" > "$1.info"; '
+                      'mv "$1.info" "$NLS_AUDIO_ROOT/proc/self/mountinfo"',
             'amixer': '''case "$*" in
 *'name=Headphone Volume'*) value=$(cat "$NLS_AUDIO_ROOT/current-volume" 2>/dev/null || echo 57,57);;
 *'name=Headphone Switch'*) value=off,off;;
@@ -137,11 +140,43 @@ case "$*" in
         self.adapter.write_bytes(b'changed adapter')
         self.assertNotEqual(self.run_service('preload', check=False).returncode, 0)
 
+    def speech_preload(self):
+        return subprocess.run([str(self.root / 'opt/bin/nls-speech'), 'preload'],
+                              env=self.env, capture_output=True, text=True, timeout=6)
+
+    def test_app_launches_reuse_the_full_check_until_the_install_changes(self):
+        self.run_service('start')
+        # Each launch hashed every file; now one full check serves them.
+        (self.root / 'opt/lib/nls-audio/boundary.wav').write_bytes(b'changed after the check')
+        for preload in (lambda: self.run_service('preload', check=False), self.speech_preload):
+            result = preload()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(': OK', result.stderr)
+        self.assertNotEqual(self.run_service('check', check=False).returncode, 0)
+        # An upgrade brings a new checksum list: launches check fully again.
+        self.rehash()
+        result = self.run_service('preload', check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(': OK', result.stderr)
+        sums = self.root / 'opt/lib/nls-speech/SHA256SUMS'
+        sums.write_text(sums.read_text().replace('  opt/lib/nls-speech/normalize', '  opt/lib/nls-speech/normalize\n' + '0' * 64 + '  opt/lib/nls-speech/synthesize'))
+        self.assertNotEqual(self.speech_preload().returncode, 0)
+
+    def test_stop_forgets_the_full_check(self):
+        self.run_service('start')
+        self.run_service('stop')
+        self.assertFalse((self.root / 'run/nls-audio/verified').exists())
+
     def test_start_stop_keeps_original_apps_and_restores_audio(self):
         self.run_service('start')
         result = subprocess.run([str(self.apps), 'start'], env=self.env,
                                 capture_output=True, text=True, check=True)
-        self.assertEqual(result.stdout.splitlines(), [str(self.speech_adapter) + ':' + str(self.adapter), '1', 'S62apps'])
+        chain = str(self.speech_adapter) + ':' + str(self.adapter)
+        self.assertEqual(result.stdout.splitlines(), [chain, '1', 'S62apps'])
+        # A restart from a running app inherits the chain: each adapter stays once, others follow.
+        restarted = subprocess.run([str(self.apps), 'restart'], env=dict(self.env, LD_PRELOAD=chain + ':/other.so'),
+                                   capture_output=True, text=True, check=True)
+        self.assertEqual(restarted.stdout.splitlines()[0], chain + ':/other.so')
         self.run_service('start')
         self.assertEqual((self.root / 'mount-log').read_text().splitlines(), ['mounted'])
         self.run_service('stop')
@@ -150,6 +185,43 @@ case "$*" in
         mixer = (self.root / 'mixer-log').read_text()
         self.assertIn('cset name=Headphone Volume 57,57', mixer)
         self.assertIn('cset name=Mixout Left DAC Left Switch off', mixer)
+
+    KEYMAP = ('<keymaps>\n\t<model id="_Default">\n\t\t<context id="baker">\n\t\t</context>\n\t</model>\n'
+              '\t<model id="_NLSBR20">\n\t\t<context id="baker">\n'
+              '\t\t\t<command id="Home" shortcut="Dots1239" label="Space+L" />\n\t\t</context>\n\t</model>\n</keymaps>\n')
+
+    def keymap_fixture(self, command):
+        live = self.root / 'etc/keymapping/keymap_baker.xml'
+        live.parent.mkdir(parents=True, exist_ok=True)
+        live.write_text(self.KEYMAP)
+        (self.lib / 'keymaps.sha256').write_text(
+            '3.0.1 ' + hashlib.sha256(live.read_bytes()).hexdigest() + ' keymap_baker.xml\n')
+        (self.lib / 'keys/speech.keys').write_text('3.0.1\tbaker\tbaker\t0\t' + command + '\n'
+                                                     '3.1.0\tbaker\tbaker\t0\t<command id="Other" shortcut="Dots19" />\n')
+        self.rehash()
+        return live
+
+    def test_keys_are_added_to_the_stock_keymap_until_stop(self):
+        live = self.keymap_fixture('<command id="ToggleTTS" shortcut="Previous+Dots9" label="Previous+Space" />')
+        self.run_service('start')
+        text = live.read_text()
+        self.assertIn('\t\t\t<command id="ToggleTTS" shortcut="Previous+Dots9" label="Previous+Space" />\n\t\t</context>\n\t</model>\n</keymaps>', text)
+        self.assertEqual(text.count('ToggleTTS'), 1)
+        self.assertNotIn('Other', text)
+        self.run_service('stop')
+        self.assertEqual(live.read_text(), self.KEYMAP)
+
+    def test_keys_that_clash_leave_the_keymap_stock(self):
+        live = self.keymap_fixture('<command id="ToggleTTS" shortcut="Dots1239" label="Space+L" />')
+        self.run_service('start')
+        self.assertEqual(live.read_text(), self.KEYMAP)
+        self.assertTrue((self.root / 'run/nls-audio/capture.sock').exists())
+
+    def test_an_unknown_keymap_stays_stock(self):
+        live = self.keymap_fixture('<command id="ToggleTTS" shortcut="Previous+Dots9" />')
+        live.write_text(self.KEYMAP.replace('Home', 'Changed'))
+        self.run_service('start')
+        self.assertNotIn('ToggleTTS', live.read_text())
 
     def speech(self, action):
         return subprocess.run([str(self.root / 'opt/bin/nls-speech'), action], env=self.env,
@@ -287,6 +359,76 @@ case "$1" in
 esac
 ''')
 
+    def profile(self, voice, language):
+        config = self.root / 'mnt/profile/userprofile/globalConfig.xml'
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('<?xml version="1.0" encoding="utf-8"?>\n<GlobalConfiguration>\n'
+                          '\t<Setting name="MenuSpeak">0</Setting>\n\t%s\n'
+                          '\t<Setting name="PrimaryTtsVoice">Sharona</Setting>\n'
+                          '\t<Setting name="SystemLanguage">%s</Setting>\n</GlobalConfiguration>\n' % (voice, language))
+        return config
+
+    def prepare_speech(self):
+        return subprocess.run([str(self.root / 'opt/bin/nls-speech'), 'prepare'],
+                              env=self.env, capture_output=True, text=True, timeout=6, check=True)
+
+    def test_31_start_gives_the_menu_voice_the_system_language(self):
+        self.prepare_pulse_start()
+        config = self.profile('<Setting name="PrimaryTtsLocale"/>', 'fr_CA')
+        expected = config.read_text().replace('<Setting name="PrimaryTtsLocale"/>',
+                                              '<Setting name="PrimaryTtsLocale">fr_CA</Setting>')
+        self.run_service('start')
+        self.assertEqual(config.read_text(), expected)
+        self.assertEqual(sorted(x.name for x in config.parent.iterdir()), ['globalConfig.xml'])
+
+    def test_31_a_menu_voice_in_another_language_follows_the_system(self):
+        self.prepare_pulse_start()
+        config = self.profile('<Setting name="PrimaryTtsLocale">de_DE</Setting>', 'en_US')
+        self.prepare_speech()
+        self.assertIn('\t<Setting name="PrimaryTtsLocale">en_US</Setting>\n', config.read_text())
+
+    def test_31_a_menu_voice_in_the_system_language_stays(self):
+        self.prepare_pulse_start()
+        config = self.profile('<Setting name="PrimaryTtsLocale">en_GB</Setting>', 'en_US')
+        before = config.read_bytes(), config.stat().st_ino
+        self.prepare_speech()
+        self.assertEqual((config.read_bytes(), config.stat().st_ino), before)
+
+    def language_profiles(self, voice=''):
+        path = self.root / 'mnt/profile/userprofile/global_languageprofile.xml'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('<?xml version="1.0" encoding="utf-8"?>\n<LanguageProfile version="0.3">\n'
+                        '    <CurrentProfile>1</CurrentProfile>\n    <Profile>\n        <Nickname>Default</Nickname>\n'
+                        + voice + '        <Braille>\n            <InputBrailleGrade>2</InputBrailleGrade>\n'
+                        '        </Braille>\n    </Profile>\n</LanguageProfile>\n')
+        return path
+
+    def test_31_a_language_profile_without_a_voice_gets_one_in_the_system_language(self):
+        self.prepare_pulse_start()
+        self.profile('<Setting name="PrimaryTtsLocale"/>', 'fr_CA')
+        profiles = self.language_profiles()
+        self.run_service('start')
+        text = profiles.read_text()
+        self.assertIn('        <TTS>\n            <Type>Acapela</Type>\n            <Name>Sharona</Name>\n'
+                      '            <Language>fr_CA</Language>\n            <Rate>0</Rate>\n        </TTS>\n'
+                      '        <Braille>\n', text)
+        self.assertEqual(text.count('<TTS>'), 1)
+
+    def test_31_a_language_profile_with_a_voice_stays(self):
+        self.prepare_pulse_start()
+        self.profile('<Setting name="PrimaryTtsLocale">en_US</Setting>', 'en_US')
+        profiles = self.language_profiles('        <TTS>\n            <Name>Will</Name>\n        </TTS>\n')
+        before = profiles.read_bytes(), profiles.stat().st_ino
+        self.prepare_speech()
+        self.assertEqual((profiles.read_bytes(), profiles.stat().st_ino), before)
+
+    def test_301_leaves_the_profile_alone(self):
+        config = self.profile('<Setting name="PrimaryTtsLocale"/>', 'en_US')
+        profiles = self.language_profiles()
+        before = config.read_bytes(), profiles.read_bytes()
+        self.prepare_speech()
+        self.assertEqual((config.read_bytes(), profiles.read_bytes()), before)
+
     def test_31_start_binds_pulse_before_apps_and_stop_restores_stock(self):
         self.prepare_pulse_start()
         pulse = self.root / 'etc/pulse/default.pa'
@@ -301,6 +443,24 @@ esac
         self.assertEqual(pulse.read_bytes(), stock)
         self.assertEqual(pulse.stat().st_ino, original_inode)
         self.assertEqual(self.apps.read_bytes(), self.original)
+
+    def worker_environment(self):
+        pid = int((self.root / 'run/nls-audio/worker.pid').read_text())
+        return dict(x.split('=', 1) for x in Path('/proc/%d/environ' % pid).read_bytes().decode().split('\0') if '=' in x)
+
+    def test_31_leaves_the_volume_to_the_firmware_audio_server(self):
+        self.prepare_pulse_start()
+        (self.root / 'current-volume').write_text('0,0')
+        self.run_service('start')
+        mixer = (self.root / 'mixer-log').read_text()
+        self.assertNotIn('cset name=Headphone Volume', mixer)
+        self.assertIn('cset name=Headphone Switch on,on', mixer)
+        self.assertEqual(self.worker_environment().get('NLS_AUDIO_FIRMWARE_VOLUME'), '1')
+
+    def test_301_worker_keeps_the_volume(self):
+        self.run_service('start')
+        self.assertIn('cset name=Headphone Volume 32,32', (self.root / 'mixer-log').read_text())
+        self.assertEqual(self.worker_environment().get('NLS_AUDIO_FIRMWARE_VOLUME'), '0')
 
     def test_31_worker_start_failure_rolls_back_pulse_binding(self):
         self.prepare_pulse_start()

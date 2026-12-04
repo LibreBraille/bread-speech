@@ -18,7 +18,76 @@ check() {
     (cd "$root/" && sha256sum -c "$lib/SHA256SUMS" >&2) || return 1
     [ -x "$root/usr/bin/espeak" ] || { fail 'missing stock espeak'; return 1; }
     # Audio manages the mounted launcher and validates its saved pristine copy.
-    "$audio" check >&2
+    "$audio" check >&2 || return 1
+    # Remember the full check for app launches (see preload).
+    mkdir -p "$run" && stamp > "$run/verified" || rm -f "$run/verified"
+}
+run=$root/run/nls-speech
+stamp() { (cd "$root/" && sha256sum "$lib/SHA256SUMS" "$lib/adapter-@VERSION@.so"); }
+verified() {
+    [ -f "$run/verified" ] && [ ! -L "$run/verified" ] &&
+        [ "$(stamp)" = "$(cat "$run/verified")" ] && "$audio" verified
+}
+# 3.1's Settings turns menu speech on only when the menu voice's locale starts
+# like the system language. Its voices are Acapela's, which the eReader never
+# has, so the locale stays empty and menu speech, once off, cannot come back.
+# Our speech follows the system language: give the menu voice that locale.
+# Run before the apps start (they keep the profile in memory).
+menu_voice_language() {
+    config=$root/mnt/profile/userprofile/globalConfig.xml
+    [ -f "$config" ] && [ ! -L "$config" ] || return 0
+    new=$config.nls-speech
+    cp -p "$config" "$new" || return 1
+    if ! awk '
+        function value(line, name) {
+            if (!match(line, "<Setting name=\"" name "\"(/>|>[^<]*</Setting>)")) return ""
+            line = substr(line, RSTART, RLENGTH)
+            sub(/^<Setting name="[^"]*">?/, "", line); sub(/<\/Setting>$|\/>$/, "", line)
+            return line
+        }
+        NR == FNR { if (index($0, "\"SystemLanguage\"")) language = value($0, "SystemLanguage"); next }
+        index($0, "\"PrimaryTtsLocale\"") && language ~ /^[a-z][a-z]/ &&
+        substr(value($0, "PrimaryTtsLocale"), 1, 2) != substr(language, 1, 2) {
+            sub(/<Setting name="PrimaryTtsLocale"(\/>|>[^<]*<\/Setting>)/,
+                "<Setting name=\"PrimaryTtsLocale\">" language "</Setting>"); changed = 1
+        }
+        { print }
+        END { exit !changed }
+    ' "$config" "$config" > "$new"; then
+        rm -f "$new"; return 0
+    fi
+    mv -f "$new" "$config"
+}
+# 3.1's book reader reads aloud only with a voice in the current language
+# profile ("voice unavailable"). The eReader's profiles have none: give each
+# profile without one the firmware's default, in the system language.
+language_profile_voice() {
+    config=$root/mnt/profile/userprofile/globalConfig.xml
+    profiles=$root/mnt/profile/userprofile/global_languageprofile.xml
+    [ -f "$profiles" ] && [ ! -L "$profiles" ] && [ -f "$config" ] || return 0
+    language=$(sed -n 's|.*<Setting name="SystemLanguage">\([a-z][a-z][A-Za-z_]*\)</Setting>.*|\1|p' "$config")
+    [ -n "$language" ] || return 0
+    new=$profiles.nls-speech
+    cp -p "$profiles" "$new" || return 1
+    if ! awk -v language="$language" '
+        /<Profile>/ { voice = 0 }
+        /<TTS>/ { voice = 1 }
+        /<Braille>|<\/Profile>/ && !voice {
+            indent = $0; sub(/<.*/, "", indent)
+            print indent "<TTS>"
+            print indent "    <Type>Acapela</Type>"
+            print indent "    <Name>Sharona</Name>"
+            print indent "    <Language>" language "</Language>"
+            print indent "    <Rate>0</Rate>"
+            print indent "</TTS>"
+            voice = 1; changed = 1
+        }
+        { print }
+        END { exit !changed }
+    ' "$profiles" > "$new"; then
+        rm -f "$new"; return 0
+    fi
+    mv -f "$new" "$profiles"
 }
 case "${1:-status}" in
     check) check;;
@@ -42,9 +111,12 @@ case "${1:-status}" in
             *) exit 2;;
         esac;;
     preload)
-        check
+        # Apps launch with a 5 s limit, several at once at boot: a full check
+        # each time ran past it, and the apps started without speech.
+        verified || check
         printf '%s\n' "$lib/adapter-@VERSION@.so";;
     refresh) exit 0;;
+    prepare) [ "$profile" != NLS_eReader:3.1.0_build4432 ] || { menu_voice_language; language_profile_voice; };;
     start) check;;
     stop) :;;
     enable)
@@ -64,5 +136,5 @@ case "${1:-status}" in
         exec "$control" "$@";;
     status)
         if [ "$("$control" get enabled)" = 1 ]; then echo 'Speech enabled'; else echo 'Speech disabled'; fi;;
-    *) echo 'Usage: nls-speech {enable|disable|status|check|preload|settings get KEY|settings set KEY VALUE}' >&2; exit 2;;
+    *) echo 'Usage: nls-speech {enable|disable|status|check|preload|prepare|settings get KEY|settings set KEY VALUE}' >&2; exit 2;;
 esac
