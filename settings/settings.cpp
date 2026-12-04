@@ -244,6 +244,11 @@ void add_value(void *prompt,const std::string &text,const std::any &value) {
         native<void(*)(void*,const void*,const std::any&)>("_ZN19MultipleValuePrompt8addValueERK7HWLabelRKSt3any")(prompt,title.get(),value);
     }else native<void(*)(void*,const std::string&,const std::any&)>("_ZN19MultipleValuePrompt8addValueERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt3any")(prompt,text,value);
 }
+// MultipleValuePrompt is 192 bytes on NLS 3.0.1, 216 on Braille Reader 2.6.0
+// and 224 on NLS 3.1.0; the firmware's own allocations use these sizes.
+std::size_t choice_size() {
+    switch(profile()){case Profile::nls31:return 224;case Profile::braille:return 216;default:return 192;}
+}
 void *construct_choice(void *self,const std::string &text,void *page,std::function<void(std::any)> changed) {
     if(profile()==Profile::nls31) {
         auto title=hwlabel(text);
@@ -394,7 +399,7 @@ void build(const std::shared_ptr<Context> &c) {
         std::function<void(std::any)> changed=[weak,index](std::any value){
             if(auto id=std::any_cast<std::string>(&value))commit_provider(weak,index,*id);
         };
-        void *p=allocate(modern?224:192,[&](void *v){construct_choice(v,row.title,page,std::move(changed));});
+        void *p=allocate(choice_size(),[&](void *v){construct_choice(v,row.title,page,std::move(changed));});
         add(page,p);row.prompt=p;synchronize(row,true);
     };
     for(unsigned i=0;i<c->controls.size();++i) {
@@ -416,7 +421,7 @@ void build(const std::shared_ptr<Context> &c) {
             std::function<void(std::any)> changed=[weak,i](std::any value){
                 if(auto number=std::any_cast<int>(&value))commit(weak,i,*number);
             };
-            p=allocate(modern?224:192,[&](void *v){construct_choice(v,row.title,page,std::move(changed));});
+            p=allocate(choice_size(),[&](void *v){construct_choice(v,row.title,page,std::move(changed));});
             // Transfer the object to native Container before operations that may throw.
         }
         add(page,p);row.prompt=p;
