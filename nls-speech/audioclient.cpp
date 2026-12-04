@@ -32,6 +32,14 @@
 #include <utility>
 #include <vector>
 
+// GCC 11 and later's allocators call this; the reader's libstdc++ (GCC 8)
+// lacks it, and a process that binds every symbol at load (pulseaudio)
+// refused the whole preload. Kept inside the adapter.
+namespace std {
+[[noreturn]] void __throw_bad_array_new_length() { __throw_bad_alloc(); }
+}
+asm(".hidden _ZSt28__throw_bad_array_new_lengthv");
+
 namespace {
 
 constexpr int queues = 5;

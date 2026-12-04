@@ -32,7 +32,7 @@ cd "$here"
 arm-linux-gnueabihf-g++ -std=c++17 -O2 -shared -fPIC -fno-rtti \
     -D_TIME_BITS=32 -D_FILE_OFFSET_BITS=32 \
     -Wall -Wextra -Werror -mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard \
-    -fno-tree-vectorize -nodefaultlibs "$audio/capture.cpp" audioclient.cpp \
+    -fno-tree-vectorize -nodefaultlibs -Wl,-z,defs "$audio/capture.cpp" audioclient.cpp \
     "$libstdcxx" "$libdl" "$libpthread" "$libc" "$libgcc_s" -lgcc \
     -o "$out/nls-audio-capture.so"
 arm-linux-gnueabihf-gcc -std=gnu11 -O2 -static -Wall -Wextra -Werror \
