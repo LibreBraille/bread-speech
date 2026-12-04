@@ -10,12 +10,25 @@ tree as an argument or as `NLS_AUDIO_SRC` (default: `../nls-audio`).
 | Directory | Package | Contents |
 | --- | --- | --- |
 | `common/` | `bread-speech-common` | provider helper (`providers.c`), eSpeak provider and registration |
-| `nls-speech/` | `nls-speech` | `nls-speech` service script, `synthesize`, `normalize.c` |
+| `nls-speech/` | `nls-speech` | `nls-speech` service script, `synthesize`, `normalize.c`, `audioclient.cpp` (the firmware's speech calls on 3.1.0), `speech.keys` |
 | `settings/` | `enhanced-speech-settings` | Speech page in Settings (`settings.cpp`), a plugin of the Settings host in `bread-menuext`, and its registration |
 | `native/` | `bread-native-speech` | speech backend for the Braille Reader 2.6.0 audio server (`adapter.c`, `renderer.c`, `registry.cpp`, `metadata.cpp`, service scripts) |
 | `launcher/` | | `loader.c` and `managed-launcher`, used by `native/` |
 | `include/` | (shared) | `catalog.h`, `bounded-command.h`, `native-protocol.h`, and `bread-settings.h`, a copy of the Settings host interface from bread-sdk |
 | `integration/` | | tests that need files from several packages |
+
+## nls-speech
+
+On 3.1.0 the firmware decides what to say, as on the readers that speak: the
+adapter reports text-to-speech as available and answers the firmware's audio
+client calls (`audioclient.cpp`). Phrases go to the nls-audio worker's
+priority queues, and book read-aloud uses an emulated speech buffer. The
+firmware's speech settings apply, including the Speech page, Speak Menu and
+the speech toggle. Before the apps start, `nls-speech prepare` gives the menu
+voice and the language profile a voice in the system language, which 3.1.0
+requires to turn on menu speech and to read books aloud. On 3.0.1, whose
+firmware has no speech, the adapter captures what the screen shows and speaks
+it the way the firmware would.
 
 ## Build
 
