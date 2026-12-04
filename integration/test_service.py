@@ -140,6 +140,33 @@ case "$*" in
         self.adapter.write_bytes(b'changed adapter')
         self.assertNotEqual(self.run_service('preload', check=False).returncode, 0)
 
+    def speech_preload(self):
+        return subprocess.run([str(self.root / 'opt/bin/nls-speech'), 'preload'],
+                              env=self.env, capture_output=True, text=True, timeout=6)
+
+    def test_app_launches_reuse_the_full_check_until_the_install_changes(self):
+        self.run_service('start')
+        # Each launch hashed every file; now one full check serves them.
+        (self.root / 'opt/lib/nls-audio/boundary.wav').write_bytes(b'changed after the check')
+        for preload in (lambda: self.run_service('preload', check=False), self.speech_preload):
+            result = preload()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(': OK', result.stderr)
+        self.assertNotEqual(self.run_service('check', check=False).returncode, 0)
+        # An upgrade brings a new checksum list: launches check fully again.
+        self.rehash()
+        result = self.run_service('preload', check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(': OK', result.stderr)
+        sums = self.root / 'opt/lib/nls-speech/SHA256SUMS'
+        sums.write_text(sums.read_text().replace('  opt/lib/nls-speech/normalize', '  opt/lib/nls-speech/normalize\n' + '0' * 64 + '  opt/lib/nls-speech/synthesize'))
+        self.assertNotEqual(self.speech_preload().returncode, 0)
+
+    def test_stop_forgets_the_full_check(self):
+        self.run_service('start')
+        self.run_service('stop')
+        self.assertFalse((self.root / 'run/nls-audio/verified').exists())
+
     def test_start_stop_keeps_original_apps_and_restores_audio(self):
         self.run_service('start')
         result = subprocess.run([str(self.apps), 'start'], env=self.env,
