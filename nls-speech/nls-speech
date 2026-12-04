@@ -58,6 +58,37 @@ menu_voice_language() {
     fi
     mv -f "$new" "$config"
 }
+# 3.1's book reader reads aloud only with a voice in the current language
+# profile ("voice unavailable"). The eReader's profiles have none: give each
+# profile without one the firmware's default, in the system language.
+language_profile_voice() {
+    config=$root/mnt/profile/userprofile/globalConfig.xml
+    profiles=$root/mnt/profile/userprofile/global_languageprofile.xml
+    [ -f "$profiles" ] && [ ! -L "$profiles" ] && [ -f "$config" ] || return 0
+    language=$(sed -n 's|.*<Setting name="SystemLanguage">\([a-z][a-z][A-Za-z_]*\)</Setting>.*|\1|p' "$config")
+    [ -n "$language" ] || return 0
+    new=$profiles.nls-speech
+    cp -p "$profiles" "$new" || return 1
+    if ! awk -v language="$language" '
+        /<Profile>/ { voice = 0 }
+        /<TTS>/ { voice = 1 }
+        /<Braille>|<\/Profile>/ && !voice {
+            indent = $0; sub(/<.*/, "", indent)
+            print indent "<TTS>"
+            print indent "    <Type>Acapela</Type>"
+            print indent "    <Name>Sharona</Name>"
+            print indent "    <Language>" language "</Language>"
+            print indent "    <Rate>0</Rate>"
+            print indent "</TTS>"
+            voice = 1; changed = 1
+        }
+        { print }
+        END { exit !changed }
+    ' "$profiles" > "$new"; then
+        rm -f "$new"; return 0
+    fi
+    mv -f "$new" "$profiles"
+}
 case "${1:-status}" in
     check) check;;
     configure)
@@ -85,7 +116,7 @@ case "${1:-status}" in
         verified || check
         printf '%s\n' "$lib/adapter-@VERSION@.so";;
     refresh) exit 0;;
-    prepare) [ "$profile" != NLS_eReader:3.1.0_build4432 ] || menu_voice_language;;
+    prepare) [ "$profile" != NLS_eReader:3.1.0_build4432 ] || { menu_voice_language; language_profile_voice; };;
     start) check;;
     stop) :;;
     enable)

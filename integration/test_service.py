@@ -394,11 +394,40 @@ esac
         self.prepare_speech()
         self.assertEqual((config.read_bytes(), config.stat().st_ino), before)
 
+    def language_profiles(self, voice=''):
+        path = self.root / 'mnt/profile/userprofile/global_languageprofile.xml'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('<?xml version="1.0" encoding="utf-8"?>\n<LanguageProfile version="0.3">\n'
+                        '    <CurrentProfile>1</CurrentProfile>\n    <Profile>\n        <Nickname>Default</Nickname>\n'
+                        + voice + '        <Braille>\n            <InputBrailleGrade>2</InputBrailleGrade>\n'
+                        '        </Braille>\n    </Profile>\n</LanguageProfile>\n')
+        return path
+
+    def test_31_a_language_profile_without_a_voice_gets_one_in_the_system_language(self):
+        self.prepare_pulse_start()
+        self.profile('<Setting name="PrimaryTtsLocale"/>', 'fr_CA')
+        profiles = self.language_profiles()
+        self.run_service('start')
+        text = profiles.read_text()
+        self.assertIn('        <TTS>\n            <Type>Acapela</Type>\n            <Name>Sharona</Name>\n'
+                      '            <Language>fr_CA</Language>\n            <Rate>0</Rate>\n        </TTS>\n'
+                      '        <Braille>\n', text)
+        self.assertEqual(text.count('<TTS>'), 1)
+
+    def test_31_a_language_profile_with_a_voice_stays(self):
+        self.prepare_pulse_start()
+        self.profile('<Setting name="PrimaryTtsLocale">en_US</Setting>', 'en_US')
+        profiles = self.language_profiles('        <TTS>\n            <Name>Will</Name>\n        </TTS>\n')
+        before = profiles.read_bytes(), profiles.stat().st_ino
+        self.prepare_speech()
+        self.assertEqual((profiles.read_bytes(), profiles.stat().st_ino), before)
+
     def test_301_leaves_the_profile_alone(self):
         config = self.profile('<Setting name="PrimaryTtsLocale"/>', 'en_US')
-        before = config.read_bytes()
+        profiles = self.language_profiles()
+        before = config.read_bytes(), profiles.read_bytes()
         self.prepare_speech()
-        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual((config.read_bytes(), profiles.read_bytes()), before)
 
     def test_31_start_binds_pulse_before_apps_and_stop_restores_stock(self):
         self.prepare_pulse_start()
