@@ -130,7 +130,7 @@ void open_engine(const std::shared_ptr<Context> &c) {
                 }
             }
             std::function<void(std::any)> changed=[weak,generation,engine,i](std::any value){if(auto text=std::any_cast<std::string>(&value))option_changed(weak,generation,engine,i,text->c_str());};
-            p=::operator new(modern?224:192);try{construct_choice(p,r.title,e.page.get(),std::move(changed));}catch(...){::operator delete(p);throw;}
+            p=::operator new(choice_size());try{construct_choice(p,r.title,e.page.get(),std::move(changed));}catch(...){::operator delete(p);throw;}
         }else {
             p=engine_action(c,e.page.get(),engine_title(r),[weak,generation,engine,i]{auto c=weak.lock();if(engine_valid(c,generation,engine))open_editor(c,generation,engine,i);});r.prompt=p;continue;
         }
