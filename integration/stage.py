@@ -1,11 +1,14 @@
 """Stage package files from the source trees for the host tests.
 
-The packages are built from the Openbread recipes. This module mirrors their
-file layout for the files that are not compiled, so the tests can build an
-isolated root. A source starting with "audio:" is in the nls-audio tree
-(NLS_AUDIO_SRC), any other source is in this repository. Compiled files are placeholders that the tests replace with
-host builds. Lifecycle scripts live in the recipes: set NLS_AUDIO_RECIPES to
-the directory that holds the recipe directories to test them.
+The packages are built from the Openbread recipes. This module mirrors the
+file layout of nls-audio, nls-speech and bread-native-speech for the files that
+are not compiled, so the tests can build an isolated root. nls-speech and
+bread-native-speech both include the provider helper and the Speech settings
+page. A source starting with "audio:" is in the nls-audio tree (NLS_AUDIO_SRC),
+any other source is in this repository. Compiled files are placeholders that
+the tests replace with host builds. Lifecycle scripts live in the recipes: set
+NLS_AUDIO_RECIPES to the directory that holds the recipe directories to test
+them.
 """
 from pathlib import Path
 import os
@@ -22,12 +25,20 @@ PLACEHOLDER = b'host test placeholder\n'
 SCRIPTS = ('audio:nls-audio', 'nls-speech/nls-speech',
            'launcher/managed-launcher')
 
+# The provider helper and the Speech settings page ship inside both backends.
+SHARED = [
+    ('opt/lib/bread-speech-common/providers', None, 0o755),
+    ('opt/lib/bread-speech-common/espeak-provider', 'common/providers/espeak-provider', 0o755),
+    ('opt/lib/bread-speech-common/espeak.conf', 'common/providers/espeak.conf', 0o644),
+    ('opt/lib/enhanced-speech-settings/enhanced-speech-settings.so', None, 0o755),
+    ('opt/etc/bread-menu/settings.d/enhanced-speech-settings.conf', 'settings/enhanced-speech-settings.conf', 0o644),
+    ('opt/share/nls-speech/synthesizers/espeak.conf', 'common/providers/espeak.conf', 0o644),
+    ('opt/lib/enhanced-speech-settings/control', None, 0o755),
+    ('opt/lib/enhanced-speech-settings/providers', 'settings/providers-forward', 0o755),
+    ('opt/lib/enhanced-speech-settings/espeak-provider', 'settings/espeak-provider-forward', 0o755)]
+
 # (installed path, source or None for a compiled file, mode)
 LAYOUT = {
-    'bread-speech-common': [
-        ('opt/lib/bread-speech-common/providers', None, 0o755),
-        ('opt/lib/bread-speech-common/espeak-provider', 'common/providers/espeak-provider', 0o755),
-        ('opt/lib/bread-speech-common/espeak.conf', 'common/providers/espeak.conf', 0o644)],
     'nls-audio': [
         ('opt/bin/nls-audio', 'audio:nls-audio', 0o755),
         ('opt/lib/nls-audio/adapter-%s.so' % VERSION, None, 0o755),
@@ -52,14 +63,19 @@ LAYOUT = {
         ('opt/lib/nls-speech/firmware.sha256', 'audio:firmware.sha256', 0o644),
         ('opt/lib/nls-speech/firmware-3.1.sha256', 'audio:firmware-3.1.sha256', 0o644),
         ('opt/lib/nls-speech/synthesize', 'nls-speech/synthesize', 0o755),
-        ('opt/lib/nls-speech/normalize', None, 0o755)],
-    'enhanced-speech-settings': [
-        ('opt/lib/enhanced-speech-settings/enhanced-speech-settings.so', None, 0o755),
-        ('opt/etc/bread-menu/settings.d/enhanced-speech-settings.conf', 'settings/enhanced-speech-settings.conf', 0o644),
-        ('opt/share/nls-speech/synthesizers/espeak.conf', 'common/providers/espeak.conf', 0o644),
-        ('opt/lib/enhanced-speech-settings/control', None, 0o755),
-        ('opt/lib/enhanced-speech-settings/providers', 'settings/providers-forward', 0o755),
-        ('opt/lib/enhanced-speech-settings/espeak-provider', 'settings/espeak-provider-forward', 0o755)],
+        ('opt/lib/nls-speech/normalize', None, 0o755)] + SHARED,
+    'bread-native-speech': [
+        ('opt/bin/bread-native-speech', 'native/bread-native-speech', 0o755),
+        ('opt/lib/bread-native-speech/native-adapter-%s.so' % VERSION, None, 0o755),
+        ('opt/lib/bread-native-speech/renderer', None, 0o755),
+        ('opt/lib/bread-native-speech/registry', None, 0o755),
+        ('opt/lib/bread-native-speech/launcher', None, 0o755),
+        ('opt/lib/bread-native-speech/native-service', 'native/native-service', 0o755),
+        ('opt/lib/bread-native-speech/boot-hook', 'native/boot-hook', 0o755),
+        ('opt/lib/bread-native-speech/managed-launcher', 'launcher/managed-launcher', 0o644),
+        ('opt/lib/bread-native-speech/firmware-braille.sha256', 'native/firmware.sha256', 0o644),
+        ('opt/lib/nls-speech/registry', 'native/legacy/registry', 0o755),
+        ('opt/lib/nls-speech/renderer', 'native/legacy/renderer', 0o755)] + SHARED,
 }
 
 

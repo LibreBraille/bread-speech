@@ -1,7 +1,11 @@
 # bread-speech
 
 Sources for the Bread OS speech packages, built by the Openbread recipes in
-`packages/`. Headset audio and the volume buttons are in the separate
+`packages/`. There are two packages, one per firmware family: `nls-speech` for
+the NLS eReader and `bread-native-speech` for the Braille Reader. Each carries
+the shared provider helper and the Speech settings page, built from `common/`
+and `settings/`. The installed paths keep the names
+`/opt/lib/bread-speech-common` and `/opt/lib/enhanced-speech-settings`. Headset audio and the volume buttons are in the separate
 `nls-audio` repository, which also owns four files the speech packages build
 from: `capture.cpp`, `control.c`, `headphones.h` and `preferences.h`. The
 recipes fetch both tarballs; the build scripts and tests take the nls-audio
@@ -9,9 +13,9 @@ tree as an argument or as `NLS_AUDIO_SRC` (default: `../nls-audio`).
 
 | Directory | Package | Contents |
 | --- | --- | --- |
-| `common/` | `bread-speech-common` | provider helper (`providers.c`), eSpeak provider and registration |
+| `common/` | part of `nls-speech` and `bread-native-speech` | provider helper (`providers.c`), eSpeak provider and registration |
 | `nls-speech/` | `nls-speech` | `nls-speech` service script, `synthesize`, `normalize.c`, `audioclient.cpp` (the firmware's speech calls on 3.1.0), `speech.keys` |
-| `settings/` | `enhanced-speech-settings` | Speech page in Settings (`settings.cpp`), a plugin of the Settings host in `bread-menuext`, and its registration |
+| `settings/` | part of `nls-speech` and `bread-native-speech` | Speech page in Settings (`settings.cpp`), a plugin of the Settings host in `bread-menuext`, and its registration |
 | `native/` | `bread-native-speech` | speech backend for the Braille Reader 2.6.0 audio server (`adapter.c`, `renderer.c`, `registry.cpp`, `metadata.cpp`, service scripts) |
 | `launcher/` | | `loader.c` and `managed-launcher`, used by `native/` |
 | `include/` | (shared) | `catalog.h`, `bounded-command.h`, `native-protocol.h`, and `bread-settings.h`, a copy of the Settings host interface from bread-sdk |
@@ -32,7 +36,9 @@ it the way the firmware would.
 
 ## Build
 
-Each package has one script. SYSROOT holds the Debian 9 (stretch) armhf
+Each backend package is built from several scripts: `nls-speech` from
+`nls-speech/build.sh`, and `bread-native-speech` from `native/build.sh`, and
+both also from `common/build.sh` and `settings/build.sh`. SYSROOT holds the Debian 9 (stretch) armhf
 `libc6`, `libstdc++6` and `libgcc1` packages unpacked with `dpkg-deb -x`; they
 are older than the reader's libraries. NLS_AUDIO is the nls-audio source tree.
 With `arm-linux-gnueabihf-gcc/g++` 14 installed:
