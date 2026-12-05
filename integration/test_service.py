@@ -34,15 +34,24 @@ class StagedFilesTests(unittest.TestCase):
                 self.assertEqual(files[path][0], alternate)
 
     def test_settings_ships_a_plugin_registration_and_no_launcher(self):
-        files = stage.payload('enhanced-speech-settings')
-        conf = files['opt/etc/bread-menu/settings.d/enhanced-speech-settings.conf']
-        self.assertEqual(conf[1], 0o644)
-        self.assertIn(b'type=plugin\n', conf[0])
-        self.assertIn(b'library=/opt/lib/enhanced-speech-settings/enhanced-speech-settings.so\n', conf[0])
-        self.assertIn('opt/lib/enhanced-speech-settings/enhanced-speech-settings.so', files)
-        for gone in ('opt/bin/enhanced-speech-settings', 'opt/lib/enhanced-speech-settings/launcher',
-                     'opt/lib/enhanced-speech-settings/boot-hook'):
-            self.assertNotIn(gone, files)
+        for package in ('nls-speech', 'bread-native-speech'):
+            with self.subTest(package=package):
+                files = stage.payload(package)
+                conf = files['opt/etc/bread-menu/settings.d/enhanced-speech-settings.conf']
+                self.assertEqual(conf[1], 0o644)
+                self.assertIn(b'type=plugin\n', conf[0])
+                self.assertIn(b'library=/opt/lib/enhanced-speech-settings/enhanced-speech-settings.so\n', conf[0])
+                self.assertIn('opt/lib/enhanced-speech-settings/enhanced-speech-settings.so', files)
+                for gone in ('opt/bin/enhanced-speech-settings', 'opt/lib/enhanced-speech-settings/launcher',
+                             'opt/lib/enhanced-speech-settings/boot-hook'):
+                    self.assertNotIn(gone, files)
+
+    def test_both_backends_ship_the_same_provider_helper_and_settings_files(self):
+        shared = {path for path, _, _ in stage.SHARED}
+        for package in ('nls-speech', 'bread-native-speech'):
+            with self.subTest(package=package):
+                self.assertTrue(shared <= set(stage.payload(package)))
+        self.assertIn('opt/lib/bread-speech-common/providers', shared)
 
 
 class ServiceTests(unittest.TestCase):
