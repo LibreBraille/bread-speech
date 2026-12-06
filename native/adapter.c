@@ -156,12 +156,16 @@ int nscCloseFindVoice(H handle) {
 
 typedef struct Text {
     char *value; size_t length, cursor; void *user; unsigned long generation;
-    size_t segment_start; uint32_t pcm_bytes; unsigned silence; int started, spelling, word_pending, native;
+    size_t segment_start; uint32_t pcm_bytes; unsigned silence; int started, spelling, native;
+    /* Word starts in the current segment, as offsets into value, and the
+     * segment's PCM so far: word events are placed within it by estimate. */
+    size_t words[260]; unsigned word_total, word_next; uint32_t segment_pcm;
     struct Text *next;
 } Text;
 typedef struct Channel {
     H server, handle; uint32_t id; const BreadVoice *voice;
     unsigned refs; int closed, stopped, paused, executing, speed, output;
+    unsigned pcm_per_char, pcm_rate; /* last segment's PCM bytes per text byte, at that rate */
     pid_t child; unsigned long generation;
     pthread_t executor; int deferred_close, deferred_unlock;
     size_t queued, pending, have, offset; unsigned char pcm[4096];
@@ -284,11 +288,14 @@ static long long now_ms(void) {
 
 extern char **environ;
 /* Native spelling and pause tags are parsed here, once for every provider.
- * When the server requests word tracking, synthesize at word boundaries so
- * position events describe real PCM boundaries rather than guessed timings.
+ * Segments are phrases even when the server tracks words: a request per word
+ * makes the engine speak each word as its own utterance, with a pause and a
+ * falling tone after every one. The word starts are kept so that render can
+ * report them as the phrase's audio reaches them.
  */
 static size_t prepare_segment(Text *t, char *output, int word_tracking) {
-    size_t used = 0; t->segment_start = t->cursor;
+    size_t used = 0; int after_space = 1; t->segment_start = t->cursor;
+    t->word_total = t->word_next = 0; t->segment_pcm = 0;
     while (t->cursor < t->length && used < 512) {
         size_t at = t->cursor, size; unsigned value;
         int tag = t->value[at] == '\\' ? bread_tag(t->value+at, t->length-at, &size, &value) : BREAD_TAG_NONE;
@@ -305,17 +312,23 @@ static size_t prepare_segment(Text *t, char *output, int word_tracking) {
         if (!width || width > t->length-at) break;
         int valid = 1; for (size_t i = 1; i < width; ++i) if (((unsigned char)t->value[at+i]&0xc0) != 0x80) valid = 0;
         if (!valid) break;
-        if (used && word_tracking && (c==' ' || c=='\t' || c=='\r' || c=='\n')) break;
-        if (!used && (c==' ' || c=='\t' || c=='\r' || c=='\n')) { ++t->cursor; t->segment_start=t->cursor; continue; }
+        int space = c==' ' || c=='\t' || c=='\r' || c=='\n';
+        if (!used && space) { ++t->cursor; t->segment_start=t->cursor; continue; }
+        if (word_tracking && !space && after_space && t->word_total < sizeof t->words / sizeof *t->words) t->words[t->word_total++] = at;
+        after_space = space;
         memcpy(output+used,t->value+at,width); used += width; t->cursor += width;
         if (t->spelling) { if (word_tracking) break; output[used++]=' '; }
-        if (!word_tracking && used >= 384 && c==' ') break;
-        if (!word_tracking && used >= 128 && (c=='.' || c=='!' || c=='?' || c=='\n')) break;
+        if (used >= 384 && c==' ') break;
+        if (used >= 128 && (c=='.' || c=='!' || c=='?' || c=='\n')) break;
     }
-    output[used] = 0; t->word_pending = used != 0;
+    output[used] = 0;
     return used;
 }
 
+static int rate_of(Channel *c) {
+    pthread_mutex_lock(&mutex); int speed = 180*c->speed/100; pthread_mutex_unlock(&mutex);
+    return speed < 80 ? 80 : speed > 450 ? 450 : speed;
+}
 static int spawn_renderer(Channel *c, Text *t, const char *text, size_t length) {
     const char *renderer = getenv("BREAD_SPEECH_RENDERER");
     if (!renderer || !*renderer) renderer = "/opt/lib/bread-native-speech/renderer";
@@ -325,9 +338,7 @@ static int spawn_renderer(Channel *c, Text *t, const char *text, size_t length) 
     if(!input){close(input_fd);return -4;}
     if (fwrite(text,1,length,input) != length || fflush(input) || fseek(input,0,SEEK_SET)) { fclose(input); return -4; }
     int pipefd[2]; if (pipe2(pipefd,O_CLOEXEC)) { fclose(input); return -4; }
-    pthread_mutex_lock(&mutex); int speed = 180*c->speed/100; pthread_mutex_unlock(&mutex);
-    if (speed < 80) speed = 80;
-    if (speed > 450) speed = 450;
+    int speed = rate_of(c);
     char rate[16]; snprintf(rate,sizeof rate,"%d",speed);
     char *argv[] = {(char *)renderer,(char *)c->voice->engine,(char *)c->voice->voice,rate,NULL};
     /* Audioserver is multithreaded: provide native runtime context only in the
@@ -413,6 +424,35 @@ static int callback_state(Channel *c,Text *t) {
     int state=c->closed||c->stopped||c->generation!=t->generation?1:c->paused?2:0;
     pthread_mutex_unlock(&mutex);return state;
 }
+/* PCM bytes from the segment's start to where its next word should start.
+ * The estimate is the last segment's bytes per text byte, scaled to the
+ * current rate; before any, about 15 characters a second at rate 180. */
+static uint32_t next_word_at(Channel *c, Text *t) {
+    uint64_t chars = t->words[t->word_next] - t->segment_start;
+    unsigned rate = (unsigned)rate_of(c);
+    uint64_t per = c->pcm_per_char ? (uint64_t)c->pcm_per_char*c->pcm_rate/rate : 3000ULL*180/rate;
+    uint64_t at = chars*per; return at > UINT32_MAX ? UINT32_MAX : (uint32_t)(at & ~1ULL);
+}
+/* Reports the next word; returns render's state afterwards. */
+static int word_event(Channel *c, Text *t, Exec *e) {
+    size_t position = t->words[t->word_next++];
+    if (!e->event) return 0;
+    struct { uint32_t size; void *user; uint32_t position,bytes; } word;
+    word.size=sizeof word;word.user=t->user;word.position=(uint32_t)position;word.bytes=t->pcm_bytes;
+    e->event(2,sizeof word,&word,e->user);
+    return callback_state(c,t);
+}
+/* At a segment's end: report any words the estimate had not reached, and
+ * learn this voice's pace from a segment long enough to measure. */
+static int finish_segment(Channel *c, Text *t, Exec *e) {
+    while (t->word_next < t->word_total) { int state = word_event(c,t,e); if (state) return state; }
+    if (t->word_total && t->cursor - t->segment_start >= 24 && t->segment_pcm) {
+        c->pcm_per_char = (unsigned)(t->segment_pcm / (t->cursor - t->segment_start));
+        c->pcm_rate = (unsigned)rate_of(c);
+    }
+    t->word_total = 0; return 0;
+}
+
 static int render(Channel *c, Text *t, Exec *e) {
     if(t->native)return native_fallback(c,t,e);
     int result = 0; long long progress = now_ms();
@@ -428,19 +468,20 @@ static int render(Channel *c, Text *t, Exec *e) {
                 t->started = 1; event_for(e,0,t->user);
                 result=callback_state(c,t);if(result==2)return 2;if(result)break;
             }
-            if (t->word_pending) {
-                t->word_pending=0;
-                if(e->event&&(e->mask&2)) {
-                    struct { uint32_t size; void *user; uint32_t position,bytes; } word;
-                    word.size=sizeof word;word.user=t->user;word.position=(uint32_t)t->segment_start;word.bytes=t->pcm_bytes;
-                    e->event(2,sizeof word,&word,e->user);
-                    result=callback_state(c,t);if(result==2)return 2;if(result)break;
+            size_t offer = c->have-c->offset;
+            if (t->word_next < t->word_total) {
+                uint32_t at = next_word_at(c,t);
+                if (t->segment_pcm >= at) {
+                    result=word_event(c,t,e);if(result==2)return 2;if(result)break;
+                    continue;
                 }
+                /* Hold back audio past the next word, so its event is on time. */
+                if (offer > at - t->segment_pcm) offer = at - t->segment_pcm;
             }
-            int used = e->speech ? e->speech(c->pcm+c->offset,(unsigned)(c->have-c->offset),&e->sound,e->user) : -1;
+            int used = e->speech ? e->speech(c->pcm+c->offset,(unsigned)offer,&e->sound,e->user) : -1;
             if (used < 0) { result = 1; break; }
-            if ((size_t)used > c->have-c->offset) { result = -24; break; }
-            if (used) { c->offset += (size_t)used; t->pcm_bytes += (uint32_t)used; progress = now_ms(); }
+            if ((size_t)used > offer) { result = -24; break; }
+            if (used) { c->offset += (size_t)used; t->pcm_bytes += (uint32_t)used; t->segment_pcm += (uint32_t)used; progress = now_ms(); }
             else usleep(1000);
         } else if(c->child) {
             struct pollfd fd = {c->output,POLLIN,0}; int ready = poll(&fd,1,50);
@@ -481,8 +522,8 @@ static int render(Channel *c, Text *t, Exec *e) {
         } else if(t->silence) {
             size_t amount=t->silence<sizeof c->pcm?t->silence:sizeof c->pcm;
             memset(c->pcm,0,amount);c->have=amount;c->offset=0;t->silence-=(unsigned)amount;
-            t->word_pending=0;
         } else {
+            if(t->word_total){result=finish_segment(c,t,e);if(result==2)return 2;if(result)break;continue;}
             if(t->cursor==t->length)break;
             char segment[520];size_t length=prepare_segment(t,segment,(e->mask&2)!=0);
             if(length){result=spawn_renderer(c,t,segment,length);if(result)break;}

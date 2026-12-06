@@ -12,7 +12,7 @@ static unsigned next_id, stock_add, stock_exec, stock_exit, starts, dones, bytes
 static int cancel_callback, pause_callback;
 static int close_callback,cancel_fallback,silence_mode;
 static int event_action;static unsigned action_event;
-static unsigned word_count,word_position[8],zero_bytes;
+static unsigned word_count,word_position[8],word_bytes[8],zero_bytes;
 static void *current;
 static uint32_t current_id;
 static int native_pause_once;
@@ -56,7 +56,7 @@ static int speech(const unsigned char *p,unsigned n,Sound *s,void *u) {
 static int event(unsigned id,unsigned n,const void *data,void *u) {
     (void)u;const TextEvent *d=data;assert(d->user==(void *)123);
     if(event_action&&id==action_event){int action=event_action;event_action=0;if(action==1)assert(!nscExitChannel(current));else assert(!nscPauseChannel(current));}
-    if(id==2){const struct {uint32_t size;void *user;uint32_t position,bytes;} *word=data;assert(n==sizeof *word);assert(word_count<8);word_position[word_count++]=word->position;return 0;}
+    if(id==2){const struct {uint32_t size;void *user;uint32_t position,bytes;} *word=data;assert(n==sizeof *word);assert(word_count<8);word_bytes[word_count]=word->bytes;word_position[word_count++]=word->position;return 0;}
     assert(n==sizeof *d);
     if(id==0)++starts;else if(id==1)++dones;else assert(0);return 0;
 }
@@ -134,7 +134,7 @@ int main(void) {
         if(kind)assert(word_count==1);
         bytes=starts=dones=word_count=0;event_action=2;queue(kind?"two words":"start pause");
         assert(!nscExecChannel(h,&x));assert(bytes==0&&starts==1&&dones==0);
-        assert(!nscExecChannel(h,&x));assert(bytes==(kind?8:4)&&starts==1&&dones==1);
+        assert(!nscExecChannel(h,&x));assert(bytes==4&&starts==1&&dones==1);
         if(kind)assert(word_count==2);
     }
     x.mask=0x20;
@@ -156,7 +156,16 @@ int main(void) {
     assert(stock_add==3&&stock_exec==2);
     bytes=0;queue("\\rms=1\\hi\\rms=0\\");assert(!nscExecChannel(h,&x));assert(bytes==4);
     bytes=0;queue("C:\\a\\b");assert(!nscExecChannel(h,&x));assert(bytes==4);
-    bytes=0;word_count=0;x.mask=0x22;queue("two words");assert(!nscExecChannel(h,&x));assert(bytes==8&&word_count==2&&word_position[0]==0&&word_position[1]==4);
+    bytes=0;word_count=0;x.mask=0x22;queue("two words");assert(!nscExecChannel(h,&x));assert(bytes==4&&word_count==2&&word_position[0]==0&&word_position[1]==4);
+    /* One request per phrase. The first can only place its words by a guess,
+     * so words past the guess come at its end; it teaches the voice's pace
+     * (100 bytes a character here), and the next phrase places each word at it. */
+    for(int pass=0;pass<2;++pass){
+        static const unsigned starts_at[]={0,6,12,19,24,28};
+        bytes=0;word_count=0;queue("paced words spread over one phrase");assert(!nscExecChannel(h,&x));
+        assert(bytes==3400&&word_count==6);
+        for(unsigned i=0;i<6;++i){assert(word_position[i]==starts_at[i]);assert(word_bytes[i]==(pass||!i?starts_at[i]*100:3400));}
+    }
     x.mask=0x20;bytes=0;silence_mode=1;queue("\\pau=1\\after");assert(!nscExecChannel(h,&x));assert(bytes==4&&zero_bytes==44);silence_mode=0;
     unsigned done_before=dones;queue("");assert(!nscExecChannel(h,&x));assert(dones==done_before+1);
     pthread_t thread;bytes=starts=dones=0;unlink(getenv("CHILD_PID"));queue("eof");assert(!pthread_create(&thread,NULL,execute_thread,NULL));wait_child();assert(!nscPauseChannel(h));assert(!pthread_join(thread,NULL));assert(starts==1&&!dones);assert(!nscExecChannel(h,&x));assert(dones==1&&bytes==4);
