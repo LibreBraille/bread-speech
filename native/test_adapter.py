@@ -40,7 +40,7 @@ if text==b'fail': sys.exit(3)
 if text==b'hang':
  open(os.environ['CHILD_PID'],'w').write(str(os.getpid()))
  time.sleep(60)
-os.write(1,b'PCM!')
+os.write(1,b'PCM!'*(25*len(text) if text.startswith(b'paced ') else 1))
 if text==b'partial': sys.exit(3)
 if text==b'eof':
  os.close(1)
@@ -59,6 +59,8 @@ if text==b'eof':
             log=(root/'render.log').read_text()
             self.assertIn(b'h i '.hex()+' 450',log)
             self.assertIn(b'C:\\a\\b'.hex()+' 450',log)
+            # Word tracking still sends the engine whole phrases.
+            self.assertEqual(log.count(b'paced words spread over one phrase'.hex()+' 450'),2)
 
 
 if __name__ == '__main__':
