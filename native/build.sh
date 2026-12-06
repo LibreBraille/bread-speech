@@ -44,7 +44,7 @@ arm='-mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard'
 cd "$here"
 arm-linux-gnueabihf-gcc -std=gnu11 -O2 -fPIC -D_TIME_BITS=32 -D_FILE_OFFSET_BITS=32     -Wall -Wextra -Werror $arm $map -I "$include"     -c adapter.c -o "$out/adapter.o"
 arm-linux-gnueabihf-g++ -std=c++17 -O2 -shared -fPIC -fno-rtti     -D_TIME_BITS=32 -D_FILE_OFFSET_BITS=32 -Wall -Wextra -Werror $arm $map     -nodefaultlibs "$out/adapter.o" metadata.cpp "$libstdcxx"     "$libdl" "$libpthread" "$libc" "$libgcc_s" -lgcc     -Wl,-z,defs -o "$out/native-speech.so"
-arm-linux-gnueabihf-gcc -std=gnu11 -O2 -static -Wall -Wextra -Werror $arm $map     renderer.c -o "$out/renderer"
+arm-linux-gnueabihf-gcc -std=gnu11 -O2 -static -Wall -Wextra -Werror $arm $map     renderer.c -o "$out/renderer" -lm
 arm-linux-gnueabihf-g++ -std=c++17 -O2 -static -Wall -Wextra -Werror $arm $map -I "$include"     registry.cpp -o "$out/registry"
 arm-linux-gnueabihf-gcc -std=gnu11 -O2 -static -Wall -Wextra -Werror $arm $map     "-DNLS_SETTINGS_VERSION=\"$version\"" '-DLAUNCHER_PACKAGE="nls-speech"'     '-DLAUNCHER_LIBRARY="bread-native-speech"' '-DLAUNCHER_EXECUTABLE="audioserver"'     '-DLAUNCHER_ADAPTER="native-adapter-"' "$launcher/loader.c" -o "$out/launcher"
 sed "s/@VERSION@/$version/g" "$launcher/managed-launcher" > "$out/managed-launcher"
