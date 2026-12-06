@@ -1,6 +1,7 @@
 """Provider WAV conversion at the actual subprocess boundary."""
 from pathlib import Path
 import io
+import math
 import os
 import struct
 import subprocess
@@ -19,7 +20,7 @@ class RendererTests(unittest.TestCase):
         cls.root = Path(cls.work.name)
         cls.program = cls.root / 'renderer'
         subprocess.run(['gcc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
-                        str(BASE / 'renderer.c'), '-o', str(cls.program)], check=True)
+                        str(BASE / 'renderer.c'), '-o', str(cls.program), '-lm'], check=True)
         cls.provider = cls.root / 'providers'
         cls.provider.write_text('''#!/usr/bin/python3
 import os,sys
@@ -58,6 +59,28 @@ sys.exit(int(os.environ.get('PROVIDER_EXIT','0')))
                     frames = ((rate // 100) * 22050 + rate - 1) // rate
                     self.assertEqual(len(result.stdout), frames * 2)
                     self.assertEqual(set(struct.unpack('<%dh' % frames, result.stdout)), {1000})
+
+    def test_upsampling_leaves_no_spectral_images(self):
+        # A 3 kHz tone at 11025 Hz has its first image at 8025 Hz once doubled.
+        # Straight-line interpolation left it about 20 dB down; it must be gone.
+        frames = 11025 // 4
+        tone = b''.join(struct.pack('<h', round(16000 * math.sin(2 * math.pi * 3000 * i / 11025)))
+                        for i in range(frames))
+        output = io.BytesIO()
+        with wave.open(output, 'wb') as wav:
+            wav.setparams((1, 2, 11025, 0, 'NONE', 'not compressed'))
+            wav.writeframes(tone)
+        result = self.convert(output.getvalue())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        samples = struct.unpack('<%dh' % (len(result.stdout) // 2), result.stdout)[200:-200]
+
+        def level(frequency):
+            re = sum(x * math.cos(2 * math.pi * frequency * i / 22050) for i, x in enumerate(samples))
+            im = sum(x * math.sin(2 * math.pi * frequency * i / 22050) for i, x in enumerate(samples))
+            return 2 * math.hypot(re, im) / len(samples)
+        self.assertGreater(level(3000), 16000 * 0.95)
+        self.assertLess(level(3000), 16000 * 1.05)
+        self.assertLess(level(8025), 16000 * 10 ** (-60 / 20))
 
     def test_streaming_placeholder_sizes_and_fragmented_headers(self):
         data = bytearray(self.wav())
